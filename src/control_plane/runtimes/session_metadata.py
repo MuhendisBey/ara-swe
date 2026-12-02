@@ -36,3 +36,20 @@ class RuntimeSessionRegistry:
                 rec.active = False
                 count += 1
         return count
+
+    def delete_all_vendor_sessions(self, *, keep_runtime_ids: set[str] | None = None) -> int:
+        """Delete vendor-specific runtime sessions (Scenario M11 Anti-Lock-In test)."""
+        keep = keep_runtime_ids or set()
+        to_delete = [
+            key
+            for key, rec in self._sessions.items()
+            if rec.runtime_id not in keep
+        ]
+        for key in to_delete:
+            del self._sessions[key]
+        return len(to_delete)
+
+    def delete_all_sessions(self) -> int:
+        count = len(self._sessions)
+        self._sessions.clear()
+        return count

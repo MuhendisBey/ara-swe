@@ -17,6 +17,7 @@ from google.genai import types
 from pydantic import PrivateAttr
 from ulid import ULID
 
+from control_plane.config import load_profile_config
 from control_plane.domain.artifacts import ArtifactRef
 from control_plane.domain.enums import (
     AgentProfileName,
@@ -39,6 +40,7 @@ from control_plane.runtimes.contracts import (
     RuntimeCapabilities,
     RuntimeHealth,
 )
+from control_plane.runtimes.session_metadata import RuntimeSessionRegistry, SessionRecord
 from control_plane.tools.contracts import ToolExecutionContext, ToolResult
 from control_plane.tools.registry import ToolRegistry
 
@@ -108,11 +110,18 @@ class ADKNativeRuntime:
         tool_registry: ToolRegistry,
         *,
         llm_mode: str | None = None,
+        session_registry: RuntimeSessionRegistry | None = None,
     ) -> None:
         self._registry = tool_registry
         self._llm_mode = llm_mode or os.getenv("CONTROL_PLANE_LLM_MODE", "deterministic")
         self._session_service = InMemorySessionService()
+        self._sessions = session_registry or RuntimeSessionRegistry()
         self._cancelled: set[str] = set()
+        self.invocation_history: list[dict[str, Any]] = []
+
+    @property
+    def session_registry(self) -> RuntimeSessionRegistry:
+        return self._sessions
 
     def runtime_id(self) -> str:
         return "adk_native"
@@ -154,12 +163,35 @@ class ADKNativeRuntime:
         budget: InvocationBudget,
         tools: list[Any] | None = None,
     ) -> AgentResult:
-        target = checkpoint.next_profile or context_pack.target_profile
+        target = context_pack.target_profile or checkpoint.next_profile
+        prev_session_id = context_pack.extra.get("resume_session_id")
+        source_runtime_id = context_pack.extra.get("source_runtime_id")
+
+        if (
+            prev_session_id
+            and source_runtime_id in {None, "adk_native"}
+            and self._sessions.get("adk_native", str(prev_session_id)) is not None
+        ):
+            return await self._execute_adk(
+                profile=target,
+                context_pack=context_pack,
+                budget=budget,
+                resume_mode=ResumeMode.WARM,
+                existing_session_id=str(prev_session_id),
+                replayed_full_context=False,
+            )
+
+        mode = (
+            ResumeMode.CROSS_RUNTIME
+            if source_runtime_id and source_runtime_id != "adk_native"
+            else ResumeMode.COLD
+        )
         return await self._execute_adk(
             profile=target,
             context_pack=context_pack,
             budget=budget,
-            resume_mode=ResumeMode.CROSS_RUNTIME,
+            resume_mode=mode,
+            replayed_full_context=True,
         )
 
     async def cancel(self, invocation_id: str) -> CancelResult:
@@ -173,10 +205,30 @@ class ADKNativeRuntime:
         context_pack: ContextPack,
         budget: InvocationBudget,
         resume_mode: ResumeMode,
+        existing_session_id: str | None = None,
+        replayed_full_context: bool = True,
     ) -> AgentResult:
         start = time.monotonic()
         invocation_id = f"inv-{ULID()}"
-        session_id = f"adk-sess-{ULID()}"
+        session_id = existing_session_id or f"adk-sess-{ULID()}"
+        if existing_session_id is None:
+            self._sessions.register(
+                SessionRecord(
+                    runtime_id="adk_native",
+                    session_id=session_id,
+                    task_id=context_pack.task_id,
+                    profile=profile.value,
+                )
+            )
+        self.invocation_history.append(
+            {
+                "invocation_id": invocation_id,
+                "session_id": session_id,
+                "profile": profile.value,
+                "resume_mode": resume_mode.value,
+                "replayed_full_context": replayed_full_context,
+            }
+        )
         collected_results: list[ToolResult] = []
         collected_artifacts: list[ArtifactRef] = []
         tool_call_seq = 0
@@ -202,7 +254,12 @@ class ADKNativeRuntime:
         scripted_calls, final_payload = self._plan_deterministic_actions(profile, context_pack)
 
         if self._llm_mode == "gemini" and os.getenv("GEMINI_API_KEY"):
-            model: str | BaseLlm = os.getenv("CONTROL_PLANE_GEMINI_MODEL", "gemini-2.5-flash")
+            profile_cfg = load_profile_config(profile)
+            model: str | BaseLlm = (
+                os.getenv("CONTROL_PLANE_LLM_MODEL")
+                or os.getenv("CONTROL_PLANE_GEMINI_MODEL")
+                or profile_cfg.llm_model
+            )
         else:
             model = DeterministicADKLlm(
                 scripted_calls=scripted_calls,
@@ -228,17 +285,54 @@ class ADKNativeRuntime:
 
         tokens_used = 0
         final_text = ""
-        prompt_text = json.dumps(
-            {
-                "task_id": context_pack.task_id,
-                "profile": profile.value,
-                "objective": context_pack.objective,
-                "acceptance_criteria": context_pack.acceptance_criteria,
-                "branch_name": context_pack.branch_name,
-                "changed_files": context_pack.changed_files,
-                "simulated_impact": context_pack.simulated_impact[:10],
-            }
-        )
+        if resume_mode == ResumeMode.WARM and not replayed_full_context:
+            prompt_text = json.dumps(
+                {
+                    "task_id": context_pack.task_id,
+                    "resume": "warm",
+                    "session_id": session_id,
+                    "unresolved_findings": [
+                        f.model_dump(mode="json") for f in context_pack.unresolved_findings
+                    ],
+                }
+            )
+        else:
+            prompt_text = json.dumps(
+                {
+                    "task_id": context_pack.task_id,
+                    "profile": profile.value,
+                    "objective": context_pack.objective,
+                    "acceptance_criteria": context_pack.acceptance_criteria,
+                    "branch_name": context_pack.branch_name,
+                    "changed_files": context_pack.changed_files,
+                    "modified_symbols": context_pack.modified_symbols,
+                    "unresolved_findings": [
+                        f.model_dump(mode="json") for f in context_pack.unresolved_findings
+                    ],
+                    "artifact_refs": [
+                        {
+                            "artifact_id": r.artifact_id,
+                            "uri": r.uri,
+                            "sha256": r.sha256,
+                            "summary": r.summary,
+                        }
+                        for r in context_pack.artifact_refs
+                    ],
+                    "retrieved_knowledge": [
+                        {
+                            "memory_id": h.entry.memory_id,
+                            "type": h.entry.type.value,
+                            "summary": h.entry.summary,
+                            "statement": h.entry.statement,
+                            "provenance_refs": h.provenance_refs,
+                            "is_stale": h.is_stale,
+                            "authority_level": h.authority_level,
+                        }
+                        for h in context_pack.retrieved_knowledge
+                    ],
+                    "simulated_impact": context_pack.simulated_impact[:10],
+                }
+            )
         async for event in runner.run_async(
             user_id="supervisor",
             session_id=session_id,
@@ -316,7 +410,7 @@ class ADKNativeRuntime:
             tools.append(FunctionTool(git_status))
 
         if "git_diff" in resolved:
-            def git_diff(base_ref: str = "main") -> dict[str, Any]:
+            def git_diff(base_ref: str | None = None) -> dict[str, Any]:
                 """Inspect git diff against base branch."""
                 return exec_fn("git_diff", {"base_ref": base_ref})
             tools.append(FunctionTool(git_diff))
@@ -326,6 +420,45 @@ class ADKNativeRuntime:
                 """Commit workspace changes to the isolated task branch."""
                 return exec_fn("git_commit", {"message": message})
             tools.append(FunctionTool(git_commit))
+
+        if "deploy_release" in resolved:
+            def deploy_release(version: str, environment: str = "staging") -> dict[str, Any]:
+                """Deploy artifact version to target environment."""
+                return exec_fn("deploy_release", {"version": version, "environment": environment})
+            tools.append(FunctionTool(deploy_release))
+
+        if "verify_target_version" in resolved:
+            def verify_target_version(environment: str = "staging") -> dict[str, Any]:
+                """Verify active version running on target environment."""
+                return exec_fn("verify_target_version", {"environment": environment})
+            tools.append(FunctionTool(verify_target_version))
+
+        if "rollback_release" in resolved:
+            def rollback_release(target_version: str = "", environment: str = "staging") -> dict[str, Any]:
+                """Rollback target environment to previous version."""
+                payload: dict[str, Any] = {"environment": environment}
+                if target_version:
+                    payload["target_version"] = target_version
+                return exec_fn("rollback_release", payload)
+            tools.append(FunctionTool(rollback_release))
+
+        if "http_healthcheck" in resolved:
+            def http_healthcheck(endpoint: str = "http://127.0.0.1:8080/healthz") -> dict[str, Any]:
+                """Run uncached HTTP smoke check."""
+                return exec_fn("http_healthcheck", {"endpoint": endpoint})
+            tools.append(FunctionTool(http_healthcheck))
+
+        if "browser_check" in resolved:
+            def browser_check(url: str = "http://127.0.0.1:8080/health") -> dict[str, Any]:
+                """Run uncached Playwright browser check."""
+                return exec_fn("browser_check", {"url": url})
+            tools.append(FunctionTool(browser_check))
+
+        if "query_metrics" in resolved:
+            def query_metrics() -> dict[str, Any]:
+                """Query post-deploy observability metrics."""
+                return exec_fn("query_metrics", {})
+            tools.append(FunctionTool(query_metrics))
 
         return tools
 
@@ -349,16 +482,52 @@ class ADKNativeRuntime:
                 ("run_static_analysis", {}),
                 ("run_unit_tests", {"target": "tests"}),
             ]
-            return calls, {"summary": "QA independent validation completed"}
+            qa_payload: dict[str, Any] = {"summary": "QA independent validation completed"}
+            if context_pack.extra.get("force_verdict"):
+                qa_payload["verdict"] = str(context_pack.extra["force_verdict"])
+            if context_pack.extra.get("force_findings"):
+                qa_payload["findings"] = context_pack.extra["force_findings"]
+            return calls, qa_payload
 
         if profile == AgentProfileName.REVIEWER:
             calls = [
                 ("git_status", {}),
-                ("git_diff", {"base_ref": "main"}),
+                ("git_diff", {"base_ref": None}),
             ]
             for rel in context_pack.changed_files[:3]:
                 calls.append(("code_read", {"path": rel}))
-            return calls, {"summary": "Reviewer verification completed"}
+            forced_verdict = context_pack.extra.get("force_verdict")
+            forced_findings = context_pack.extra.get("force_findings", [])
+            payload: dict[str, Any] = {"summary": "Reviewer verification completed"}
+            if forced_verdict:
+                payload["verdict"] = str(forced_verdict)
+            if forced_findings:
+                payload["findings"] = forced_findings
+            return calls, payload
+
+        if profile == AgentProfileName.DEPLOYMENT:
+            action = context_pack.extra.get("deploy_action", "deploy")
+            env = str(context_pack.extra.get("environment", "staging"))
+            version = str(context_pack.extra.get("artifact_version", "0.1.0-rc1"))
+            if action == "verify_version":
+                return [("verify_target_version", {"environment": env})], {
+                    "summary": f"Verified target version on {env}"
+                }
+            if action == "rollback":
+                return [("rollback_release", {"environment": env})], {
+                    "summary": f"Rolled back {env}"
+                }
+            return [("deploy_release", {"version": version, "environment": env})], {
+                "summary": f"Executed deploy of {version} to {env}"
+            }
+
+        if profile == AgentProfileName.PRODUCTION_VERIFIER:
+            calls = [
+                ("http_healthcheck", {"endpoint": "http://127.0.0.1:8080/healthz"}),
+                ("browser_check", {"url": "http://127.0.0.1:8080/health"}),
+                ("query_metrics", {}),
+            ]
+            return calls, {"summary": "Production verification completed"}
 
         return [("list_files", {"subdir": "."})], {"summary": f"Completed {profile.value}"}
 
@@ -438,34 +607,102 @@ class ADKNativeRuntime:
                             evidence_artifact_ids=[r.artifact_id for r in tr.artifact_refs],
                         )
                     )
-
-        if profile == AgentProfileName.QA and verdict == Verdict.PASS and artifact_refs:
-            ev_refs = [EvidenceRef.from_artifact(ref) for ref in artifact_refs[:2]]
-            commit_ref = commits[-1] if commits else (
-                context_pack.checkpoint.commits[-1]
-                if context_pack.checkpoint and context_pack.checkpoint.commits
-                else "HEAD"
-            )
-            memory_candidates.append(
-                MemoryCandidate(
-                    candidate_id=f"qa-lesson-{context_pack.task_id}",
-                    statement=f"Verified implementation for '{context_pack.objective}' passes pytest and static analysis",
-                    summary=f"QA verified: {context_pack.objective[:80]}",
-                    type=MemoryType.LESSON,
-                    producer_profile=profile.value,
-                    runtime_id="adk_native",
-                    source_session_id=session_id,
-                    task_id=context_pack.task_id,
-                    evidence_refs=ev_refs,
-                    repository_validity=RepositoryValidity(
-                        repository=context_pack.repository_path.rsplit("/", 1)[-1],
-                        branch=context_pack.branch_name or "main",
-                        commit=commit_ref,
-                        files=list(context_pack.changed_files),
-                    ),
-                    confidence=0.9,
+            elif tr.tool in {"http_healthcheck", "browser_check", "query_metrics"}:
+                passed = bool(tr.structured.get("passed", tr.status == "ok"))
+                qa_checks.append(
+                    QACheckResult(
+                        check_name=tr.tool,
+                        verdict=Verdict.PASS if passed else Verdict.FAIL,
+                        summary=tr.summary,
+                        exit_code=tr.http_status,
+                        artifact_refs=tr.artifact_refs,
+                    )
                 )
-            )
+                if not passed:
+                    verdict = Verdict.FAIL
+                    findings.append(
+                        FindingItem(
+                            finding_id=f"find-{ULID()}",
+                            severity="error",
+                            summary=f"Verification failed ({tr.tool}): {tr.summary}",
+                        )
+                    )
+            elif tr.tool == "deploy_release":
+                deploy_res = str(tr.structured.get("result", "")).upper()
+                if deploy_res == "UNKNOWN":
+                    verdict = Verdict.PENDING
+                elif deploy_res == "FAILED" or tr.status != "ok":
+                    verdict = Verdict.FAIL
+                    findings.append(
+                        FindingItem(
+                            finding_id=f"find-{ULID()}",
+                            severity="error",
+                            summary=tr.summary,
+                        )
+                    )
+                else:
+                    verdict = Verdict.PASS
+            elif tr.tool == "verify_target_version":
+                # Keep active_version accessible via findings/summary or structured check
+                qa_checks.append(
+                    QACheckResult(
+                        check_name="verify_target_version",
+                        verdict=Verdict.PASS if tr.status == "ok" else Verdict.FAIL,
+                        summary=str(tr.structured.get("active_version", "")),
+                    )
+                )
+
+        parsed_payload: dict[str, Any] = {}
+        summary = final_text
+        try:
+            parsed = json.loads(final_text)
+            if isinstance(parsed, dict):
+                parsed_payload = parsed
+                if "summary" in parsed:
+                    summary = str(parsed["summary"])
+        except json.JSONDecodeError:
+            summary = final_text
+
+        if profile == AgentProfileName.QA:
+            if "verdict" in parsed_payload:
+                verdict = Verdict(str(parsed_payload["verdict"]).upper())
+                for raw_f in parsed_payload.get("findings", []):
+                    if isinstance(raw_f, dict):
+                        findings.append(
+                            FindingItem(
+                                finding_id=str(raw_f.get("finding_id") or f"find-{ULID()}"),
+                                severity=str(raw_f.get("severity", "error")),
+                                summary=str(raw_f.get("summary", "QA detected regression")),
+                                file_path=raw_f.get("file_path"),
+                            )
+                        )
+            if verdict == Verdict.PASS and artifact_refs:
+                ev_refs = [EvidenceRef.from_artifact(ref) for ref in artifact_refs[:2]]
+                commit_ref = commits[-1] if commits else (
+                    context_pack.checkpoint.commits[-1]
+                    if context_pack.checkpoint and context_pack.checkpoint.commits
+                    else "HEAD"
+                )
+                memory_candidates.append(
+                    MemoryCandidate(
+                        candidate_id=f"qa-lesson-{context_pack.task_id}",
+                        statement=f"Verified implementation for '{context_pack.objective}' passes pytest and static analysis",
+                        summary=f"QA verified: {context_pack.objective[:80]}",
+                        type=MemoryType.LESSON,
+                        producer_profile=profile.value,
+                        runtime_id="adk_native",
+                        source_session_id=session_id,
+                        task_id=context_pack.task_id,
+                        evidence_refs=ev_refs,
+                        repository_validity=RepositoryValidity(
+                            repository=context_pack.repository_path.rsplit("/", 1)[-1],
+                            branch=context_pack.branch_name or "main",
+                            commit=commit_ref,
+                            files=list(context_pack.changed_files),
+                        ),
+                        confidence=0.9,
+                    )
+                )
 
         if profile == AgentProfileName.REVIEWER:
             diff_res = next((tr for tr in tool_results if tr.tool == "git_diff"), None)
@@ -493,16 +730,20 @@ class ADKNativeRuntime:
                         summary="Empty git diff against base branch",
                     )
                 )
+            elif "verdict" in parsed_payload:
+                verdict = Verdict(str(parsed_payload["verdict"]).upper())
+                for raw_f in parsed_payload.get("findings", []):
+                    if isinstance(raw_f, dict):
+                        findings.append(
+                            FindingItem(
+                                finding_id=str(raw_f.get("finding_id") or f"find-{ULID()}"),
+                                severity=str(raw_f.get("severity", "warning")),
+                                summary=str(raw_f.get("summary", "Reviewer requested changes")),
+                                file_path=raw_f.get("file_path"),
+                            )
+                        )
             else:
                 verdict = Verdict.APPROVE
-
-        summary = final_text
-        try:
-            parsed = json.loads(final_text)
-            if isinstance(parsed, dict) and "summary" in parsed:
-                summary = str(parsed["summary"])
-        except json.JSONDecodeError:
-            summary = final_text
 
         return AgentResult(
             invocation_id=invocation_id,
