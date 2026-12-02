@@ -1,0 +1,61 @@
+# Architectural Decision Records (`ADR-001`–`ADR-018`)
+
+All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`).
+
+## ADR-001 (D01): Google ADK as Control-Plane Framework
+- **Context:** The Control Plane needs deterministic multi-agent orchestration, typed tool interfaces, and session/runner abstractions.
+- **Decision:** Use Google ADK (`google-adk`) with a standard `src/control_plane/` Python layout (`src/control_plane/agent.py` exporting `root_agent`), keeping domain contracts independent of ADK internals.
+- **Consequences:** Enables `adk_native` execution and clean Python packaging without polluting the repository root.
+
+## ADR-002 (D02): Supervisor Single-Writer of `TaskState`
+- **Context:** Concurrent or direct mutations from worker roles cause split-brain state.
+- **Decision:** `Supervisor` is the sole logical writer of `TaskState` (`writer_id == "supervisor"` enforced in `PostgresStateStore`) with optimistic concurrency (`version`).
+
+## ADR-003 (D03–D05): Structured Envelopes Over Shared Conversations
+- **Decision:** Roles exchange typed `AgentMessage` work orders, findings, and `ArtifactRef`s. Raw conversation logs are never durable memory. Developer writes production + test code; QA and Reviewer validate independently.
+
+## ADR-004 (D08): `ADK Native` Mandatory Reference Runtime
+- **Decision:** `ADKNativeRuntime` (`adk_native`) proves full lifecycle operation with zero external coding agents or IDEs.
+
+## ADR-005 (D09–D10): Programmatic External Runtimes Only
+- **Decision:** External coding runtimes (`antigravity`, `copilot`, `claude_code`, `codex`) integrate only via programmatic SDK/CLI/ACP interfaces. GUI IDE extensions without programmatic surfaces are marked unavailable.
+
+## ADR-006 (D14): Deterministic V1 Routing
+- **Decision:** Discover healthy programmatic runtimes and tool providers, compute `EffectiveCapabilities`, match profile requirements against `ordered_candidates`, fall back to `adk_native`, or raise `CapabilityUnavailableError`.
+
+## ADR-007 (D16, D23–D24): Three Resume Modes & Compaction Separation
+- **Decision:** Support Warm, Cold, and Cross-Runtime resume using PostgreSQL `PortableCheckpoint` and role-specific `ContextPack`. Runtime compaction and Control Plane compaction remain strictly separated.
+
+## ADR-008 (D15): Runtime Scoring Deferred Beyond V1
+- **Decision:** Persist passive usage telemetry (`usage_telemetry` + `RuntimeInvocationState` fields) with zero runtime scoring logic in V1.
+
+## ADR-009 (D11–D13, D17–D18): Portable `ToolProvider` & `MessageBus` Ports
+- **Decision:** `EffectiveCapabilities = (RuntimeNative U InjectedToolProviders) - PolicyDenied`. Enforce deterministic duplicate-tool precedence (`ToolPolicyEngine`) and dual outputs (compact `ToolResult` + MinIO `ArtifactRef`).
+
+## ADR-010 (D19–D22, D25–D27): Evidence-Backed Memory Governance
+- **Decision:** All cross-task memory flows through `RuntimeMemoryExtractor -> MemoryCandidate -> MemoryPolicy -> MemoryManager -> Neo4jMemoryProvider`. Unsupported claims are rejected or blocked (`deny_unvalidated_lessons: true`).
+
+## ADR-011 (D28–D29): Neo4j-First Persistence Spine & No Dual-Write
+- **Context:** Superseded `local_sql.py`; renumbered from duplicate `ADR-004` in Neo4j-First spec.
+- **Decision:** PostgreSQL owns operational state + `transactional_outbox`; Neo4j owns the Engineering Knowledge Graph + native full-text/vector indexes (no Qdrant/OpenSearch in V1); MinIO owns immutable large artifacts. `KnowledgeIngestionWorker` consumes the outbox idempotently (`ProcessedOutboxEvent`). Agents never issue arbitrary Cypher.
+
+## ADR-012 (D30): Federated Knowledge Fabric Readiness
+- **Decision:** Enforce `urn:kfabric:<org>:<domain>:<team>:<type>:<ulid>` IDs, `ScopeLevel` (`L0`–`L4`), `shareability`, `classification`, `ontology_version`, `SUPPORTED_BY -> Evidence`, `CONTRADICTED_BY` / `SUPERSEDES` conflict edges, and authority-aware `MemoryHit` responses.
+
+## ADR-013 (D31): Automated Topology Sync (Anti-FDE)
+- **Decision:** `TopologySyncWorker` automatically populates `Repository`, `Commit`, `Component`, `Module`, `Interface`, `Dependency`, `Test`, and `Pipeline` nodes from Git, manifests, and Python AST.
+
+## ADR-014 (D32): Intra-Task vs. Cross-Task Consistency Boundary
+- **Decision:** Intra-task truth (`Developer -> QA -> Reviewer`) is read synchronously from PostgreSQL `TaskState` + `ArtifactManifest`. Cross-task knowledge is read from Neo4j.
+
+## ADR-015 (D33): Hard Ceiling Policy Precedence
+- **Decision:** `Hard Platform Policy (YAML) > Owner-Approved Binding Policy (Neo4j) > Local Validated Rule/Lesson (Neo4j)`. Neo4j rules cannot relax YAML-denied capabilities.
+
+## ADR-016 (D34): Ephemeral Graph Overlay ("What-If" Simulation)
+- **Decision:** `RetrievalAPI` projects `ScenarioDelta` (`changed_files`, `modified_symbols`) in memory over a bounded Neo4j subgraph (`max_depth <= 3`, `max_nodes <= 50`, `max_paths <= 100`) without mutating live Neo4j, tagging downstream impacts as `SIMULATED_IMPACT`.
+
+## ADR-017 (D35): Install-Time Interface Binding Contract
+- **Decision:** Reusable `Rule` and `Procedure` nodes separate `abstract_contract` from `local_binding_manifest` and are blocked from `ACTIVE` status and `ContextPack` inclusion until all required slots validate against Neo4j and healthy `ToolProvider`s.
+
+## ADR-018 (D36): `ExecutionWorkspace` Port & V1 `LocalBranchWorkspace`
+- **Decision:** All filesystem, git, shell, and test providers execute exclusively through `ExecutionWorkspace`. V1 `LocalBranchWorkspace` isolates work onto `agent/task-<task_id>`, blocks mutations on `main`/`master`, enforces a strict `workspace_root` path jail, and serializes writes.
