@@ -29,6 +29,7 @@ class EntityResolver:
     def resolve(
         self,
         *,
+        org: str = "default-org",
         repository: str | None = None,
         file_paths: list[str] | None = None,
         symbols: list[str] | None = None,
@@ -41,6 +42,7 @@ class EntityResolver:
         with self._driver.session() as session:
             rows = session.run(
                 CYPHER_TEMPLATES[QueryTemplateId.RESOLVE_TOPOLOGY_ENTITIES],
+                org=org,
                 repository=repository,
                 file_paths=file_paths or [],
                 symbols=symbols or [],

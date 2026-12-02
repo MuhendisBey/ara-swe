@@ -96,6 +96,51 @@ class LocalDeterministicEmbedder:
         return [round(v / norm, 6) for v in vec]
 
 
+class GeminiEmbeddingProvider:
+    """Google GenAI Gemini Embedding 2 provider with Matryoshka output dimensionality."""
+
+    def __init__(
+        self,
+        *,
+        model_name: str = "gemini-embedding-2",
+        dimensions: int = 768,
+        client: Any | None = None,
+    ) -> None:
+        self.model_name = model_name
+        self.model_version = "2.0"
+        self.dimensions = dimensions
+        self._client = client
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from google import genai
+
+            self._client = genai.Client()
+        return self._client
+
+    def embed(self, text: str) -> list[float]:
+        from google.genai import types
+
+        client = self._get_client()
+        result = client.models.embed_content(
+            model=self.model_name,
+            contents=text,
+            config=types.EmbedContentConfig(output_dimensionality=self.dimensions),
+        )
+        return list(result.embeddings[0].values)
+
+
+def build_embedding_provider(settings: Any) -> EmbeddingProvider:
+    if getattr(settings, "embedding_mode", "deterministic") == "gemini":
+        return GeminiEmbeddingProvider(
+            model_name=getattr(settings, "embedding_model", "gemini-embedding-2"),
+            dimensions=int(getattr(settings, "embedding_dimensions", 768)),
+        )
+    return LocalDeterministicEmbedder(
+        dimensions=int(getattr(settings, "embedding_dimensions", 64))
+    )
+
+
 def _scope_authority_label(scope: ScopeLevel) -> str:
     return {
         ScopeLevel.L0_EXECUTION: "EXECUTION_LOCAL",
@@ -176,7 +221,7 @@ class Neo4jMemoryProvider:
             ).single()
         if rec is None:
             return None
-        return self._record_to_entry(rec["n"], rec["evidences"], rec["targets"])
+        return self.record_to_entry(rec["n"], rec["evidences"], rec["targets"])
 
     def search(self, query: MemoryQuery) -> list[MemoryHit]:
         allowed_statuses = (
@@ -200,7 +245,8 @@ class Neo4jMemoryProvider:
                 """
                 CALL db.index.vector.queryNodes('lesson_embedding', $k, $embedding)
                 YIELD node AS n, score
-                WHERE n.scope_type IN $allowed_scopes
+                WHERE n.org = $org
+                  AND n.scope_type IN $allowed_scopes
                   AND n.status IN $allowed_statuses
                   AND coalesce(n.binding_valid, true) = true
                   AND ($repository IS NULL OR n.validity_repository = $repository)
@@ -210,19 +256,21 @@ class Neo4jMemoryProvider:
                 """,
                 k=max(query.limit * 2, 10),
                 embedding=embedding,
+                org=query.org,
                 allowed_scopes=allowed_scopes,
                 allowed_statuses=allowed_statuses,
                 repository=query.repository,
             ).data()
 
-            ft_query = self._escape_fulltext_query(query.query_text)
+            ft_query = self.format_fulltext_query(query.query_text)
             ft_rows: list[dict[str, Any]] = []
             if ft_query:
                 ft_rows = session.run(
                     """
                     CALL db.index.fulltext.queryNodes('knowledge_text', $ft_query)
                     YIELD node AS n, score
-                    WHERE n.scope_type IN $allowed_scopes
+                    WHERE n.org = $org
+                      AND n.scope_type IN $allowed_scopes
                       AND n.status IN $allowed_statuses
                       AND coalesce(n.binding_valid, true) = true
                       AND ($repository IS NULL OR n.validity_repository = $repository)
@@ -232,6 +280,7 @@ class Neo4jMemoryProvider:
                     LIMIT $limit
                     """,
                     ft_query=ft_query,
+                    org=query.org,
                     allowed_scopes=allowed_scopes,
                     allowed_statuses=allowed_statuses,
                     repository=query.repository,
@@ -239,7 +288,7 @@ class Neo4jMemoryProvider:
                 ).data()
 
         for row in vec_rows + ft_rows:
-            entry = self._record_to_entry(row["n"], row["evidences"], row["targets"])
+            entry = self.record_to_entry(row["n"], row["evidences"], row["targets"])
             score = float(row["score"])
             existing = hits_by_id.get(entry.memory_id)
             if existing is None or score > existing.score:
@@ -329,6 +378,43 @@ class Neo4jMemoryProvider:
                 deprecated=MemoryStatus.DEPRECATED.value,
             ).single()
         return int(rec["affected"]) if rec else 0
+
+    def export_knowledge_snapshot(self, *, org: str) -> dict[str, Any]:
+        """Export knowledge entries and conflict/supersedes edges for backup/restore verification."""
+        with self._driver.session() as session:
+            rows = session.run(
+                """
+                MATCH (n)
+                WHERE (n:Lesson OR n:Rule OR n:Procedure OR n:Incident OR n:Observation OR n:Failure)
+                  AND n.org = $org
+                OPTIONAL MATCH (n)-[:SUPPORTED_BY]->(ev:Evidence)
+                OPTIONAL MATCH (n)-[:APPLIES_TO]->(target)
+                RETURN n, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
+                """,
+                org=org,
+            ).data()
+            conflicts = session.run(
+                """
+                MATCH (a)-[r:CONTRADICTED_BY]->(b)
+                WHERE a.org = $org AND b.org = $org AND a.id < b.id
+                RETURN a.id AS a_id, b.id AS b_id, coalesce(r.reason, '') AS reason
+                """,
+                org=org,
+            ).data()
+        entries = [
+            self.record_to_entry(r["n"], r["evidences"], r["targets"]).model_dump(mode="json")
+            for r in rows
+        ]
+        return {"org": org, "entries": entries, "conflicts": conflicts}
+
+    def restore_knowledge_snapshot(self, snapshot: dict[str, Any]) -> int:
+        """Restore exported knowledge entries and conflict edges idempotently."""
+        entries = [MemoryEntry.model_validate(item) for item in snapshot.get("entries", [])]
+        for entry in entries:
+            self.store(entry)
+        for c in snapshot.get("conflicts", []):
+            self.record_conflict(c["a_id"], c["b_id"], reason=c.get("reason", ""))
+        return len(entries)
 
     def entity_exists(self, urn: str, expected_label: NodeLabel | None = None) -> bool:
         validate_urn(urn)
@@ -521,8 +607,12 @@ class Neo4jMemoryProvider:
         )
 
     def _serialize_entry_props(self, entry: MemoryEntry, embedding: list[float]) -> dict[str, Any]:
+        parsed = validate_urn(entry.memory_id)
         return {
             "id": entry.memory_id,
+            "org": parsed.org,
+            "domain": parsed.domain,
+            "team": parsed.team,
             "scope_type": entry.scope_type.value,
             "scope_id": entry.scope_id,
             "memory_type": entry.type.value,
@@ -605,7 +695,7 @@ class Neo4jMemoryProvider:
             ).consume()
 
     @staticmethod
-    def _record_to_entry(
+    def record_to_entry(
         node: Any,
         evidences: list[Any],
         targets: list[str],
@@ -685,6 +775,6 @@ class Neo4jMemoryProvider:
         )
 
     @staticmethod
-    def _escape_fulltext_query(raw: str) -> str:
+    def format_fulltext_query(raw: str) -> str:
         tokens = re.findall(r"[a-zA-Z0-9_]+", raw)
         return " OR ".join(tokens[:12])

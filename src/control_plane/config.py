@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -44,6 +44,24 @@ class ControlPlaneSettings(BaseModel):
     llm_mode: str = Field(
         default_factory=lambda: os.getenv("CONTROL_PLANE_LLM_MODE", "deterministic")
     )
+    llm_model_override: str | None = Field(
+        default_factory=lambda: os.getenv("CONTROL_PLANE_LLM_MODEL")
+        or os.getenv("CONTROL_PLANE_GEMINI_MODEL")
+    )
+    embedding_mode: str = Field(
+        default_factory=lambda: os.getenv("EMBEDDING_MODE", "deterministic")
+    )
+    embedding_model: str = Field(
+        default_factory=lambda: os.getenv("EMBEDDING_MODEL", "gemini-embedding-2")
+    )
+    embedding_dimensions: int = Field(
+        default_factory=lambda: int(
+            os.getenv(
+                "EMBEDDING_DIMENSIONS",
+                "768" if os.getenv("EMBEDDING_MODE") == "gemini" else "64",
+            )
+        )
+    )
 
 
 class ProfileConfig(BaseModel):
@@ -56,13 +74,15 @@ class ProfileConfig(BaseModel):
     context_token_budget: int = 32000
     max_tool_calls: int = 25
     max_wall_time_seconds: int = 480
+    llm_model: str = "gemini-2.5-flash"
+    reasoning_tier: Literal["high", "standard"] = "standard"
 
 
 def load_yaml_file(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as handle:
         data = yaml.safe_load(handle) or {}
     if not isinstance(data, dict):
-        raise ValueError(f"Expected mapping in YAML config {path}")
+        raise TypeError(f"Expected mapping in YAML config {path}")
     return data
 
 

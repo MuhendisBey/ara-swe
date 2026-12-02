@@ -42,6 +42,9 @@ class ToolPolicyEngine:
         self.forbidden_command_patterns: list[str] = list(
             ceiling.get("forbidden_command_patterns", [])
         )
+        self.protected_branches: set[str] = set(
+            ceiling.get("protected_branches", ["main", "master"])
+        )
 
     def resolve_denied_capabilities(
         self,

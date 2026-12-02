@@ -5,9 +5,8 @@ from __future__ import annotations
 import pytest
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.config import ControlPlaneSettings
-from control_plane.memory.providers.schema import apply_neo4j_schema
+from control_plane.memory.providers.schema import apply_neo4j_schema, create_neo4j_driver
 from control_plane.persistence.postgres_state import PostgresStateStore
-from neo4j import GraphDatabase
 
 
 @pytest.fixture(scope="session")
@@ -24,11 +23,12 @@ def pg_store(settings: ControlPlaneSettings) -> PostgresStateStore:
 
 @pytest.fixture(scope="session")
 def neo4j_driver(settings: ControlPlaneSettings):
-    driver = GraphDatabase.driver(
+    driver = create_neo4j_driver(
         settings.neo4j_uri,
-        auth=(settings.neo4j_user, settings.neo4j_password),
+        settings.neo4j_user,
+        settings.neo4j_password,
     )
-    apply_neo4j_schema(driver)
+    apply_neo4j_schema(driver, vector_dimensions=settings.embedding_dimensions)
     yield driver
     driver.close()
 

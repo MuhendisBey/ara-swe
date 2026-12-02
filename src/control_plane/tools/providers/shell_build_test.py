@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from control_plane.artifacts.object_store import MinioArtifactStore
@@ -106,9 +107,11 @@ class ShellBuildTestToolProvider:
 
         if tool_name == "run_unit_tests":
             target = typed_input.get("target", "tests")
-            cmd = f'"{sys.executable}" -m pytest {target} -v'
-            res = self._workspace.run_command(cmd)
-            raw_out = f"$ {cmd}\nEXIT={res.exit_code}\n{res.stdout}\n{res.stderr}\n"
+            resolved = self._workspace.resolve_path(target)
+            ws_root = Path(self._workspace.info().workspace_root).resolve()
+            rel_target = resolved.relative_to(ws_root).as_posix()
+            res = self._workspace.run_argv([sys.executable, "-B", "-m", "pytest", rel_target, "-v"])
+            raw_out = f"$ {res.command}\nEXIT={res.exit_code}\n{res.stdout}\n{res.stderr}\n"
             if self._artifacts is not None:
                 artifact_refs.append(
                     self._artifacts.put_artifact(

@@ -215,20 +215,35 @@ class PostgresStateStore:
                 )
             conn.commit()
 
-    def mark_outbox_failed(self, outbox_id: str, error_message: str) -> None:
+    def mark_outbox_failed(
+        self,
+        outbox_id: str,
+        error_message: str,
+        *,
+        max_attempts: int = 3,
+    ) -> OutboxStatus:
         with self.connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     UPDATE transactional_outbox
-                    SET status = %s,
-                        attempts = attempts + 1,
+                    SET attempts = attempts + 1,
+                        status = CASE WHEN attempts + 1 >= %s THEN %s ELSE %s END,
                         last_error = %s
                     WHERE outbox_id = %s
+                    RETURNING status
                     """,
-                    (OutboxStatus.FAILED.value, error_message[:1024], outbox_id),
+                    (
+                        max_attempts,
+                        OutboxStatus.FAILED.value,
+                        OutboxStatus.PENDING.value,
+                        error_message[:1024],
+                        outbox_id,
+                    ),
                 )
+                row = cur.fetchone()
             conn.commit()
+        return OutboxStatus(row["status"]) if row else OutboxStatus.FAILED
 
     def acquire_lease(self, task_id: str, holder_id: str, *, ttl_seconds: int = 60) -> bool:
         now = datetime.now(UTC)
@@ -283,6 +298,64 @@ class PostgresStateStore:
                     ),
                 )
             conn.commit()
+
+    def export_task_snapshot(self, task_id: str) -> dict[str, Any]:
+        state = self.get_task(task_id)
+        if state is None:
+            raise ValueError(f"Task {task_id!r} not found")
+        events = self.get_events(task_id)
+        checkpoint = self.get_latest_checkpoint(task_id)
+        return {
+            "task": state.model_dump(mode="json"),
+            "events": [e.model_dump(mode="json") for e in events],
+            "checkpoint": checkpoint.model_dump(mode="json") if checkpoint else None,
+        }
+
+    def restore_task_snapshot(self, snapshot: dict[str, Any]) -> TaskState:
+        state = TaskState.model_validate(snapshot["task"])
+        events = [ControlPlaneEvent.model_validate(e) for e in snapshot.get("events", [])]
+        ckpt = (
+            PortableCheckpoint.model_validate(snapshot["checkpoint"])
+            if snapshot.get("checkpoint")
+            else None
+        )
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM tasks WHERE task_id = %s", (state.identity.task_id,))
+                cur.execute(
+                    """
+                    INSERT INTO tasks (task_id, correlation_id, version, current_state, state_json, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        state.identity.task_id,
+                        state.identity.correlation_id,
+                        state.identity.version,
+                        state.execution.current_state.value,
+                        Jsonb(state.model_dump(mode="json")),
+                        state.audit.created_at,
+                        state.audit.updated_at,
+                    ),
+                )
+                self._insert_events(cur, events)
+                if ckpt is not None:
+                    cur.execute(
+                        """
+                        INSERT INTO portable_checkpoints (
+                            checkpoint_id, task_id, state_version, workflow_state, checkpoint_json, created_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            ckpt.checkpoint_id,
+                            ckpt.task_id,
+                            ckpt.state_version,
+                            ckpt.workflow_state.value,
+                            Jsonb(ckpt.model_dump(mode="json")),
+                            ckpt.created_at,
+                        ),
+                    )
+            conn.commit()
+        return state
 
     @staticmethod
     def _assert_supervisor_writer(writer_id: str) -> None:

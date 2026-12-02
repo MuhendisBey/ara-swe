@@ -13,3 +13,5 @@ can_spawn: []
 context_token_budget: 32000
 max_tool_calls: 25
 max_wall_time_seconds: 480
+llm_model: "gemini-2.5-flash"
+reasoning_tier: standard

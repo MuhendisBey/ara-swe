@@ -304,6 +304,10 @@ class TopologySyncWorker:
                         )
 
         deduped_edges = self._dedupe_edges(edges)
+        for node_props in nodes.values():
+            node_props["org"] = org
+            node_props["domain"] = domain
+            node_props["team"] = team
         result = self._provider.upsert_topology_batch(
             repo_urn=repo_urn,
             nodes=list(nodes.values()),

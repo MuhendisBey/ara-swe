@@ -17,7 +17,8 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
     QueryTemplateId.VECTOR_LESSON_SEARCH: """
         CALL db.index.vector.queryNodes('lesson_embedding', $k, $embedding)
         YIELD node AS n, score
-        WHERE n.scope_type IN $allowed_scopes
+        WHERE n.org = $org
+          AND n.scope_type IN $allowed_scopes
           AND n.status IN $allowed_statuses
           AND coalesce(n.binding_valid, true) = true
           AND ($repository IS NULL OR n.validity_repository = $repository)
@@ -28,7 +29,8 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
     QueryTemplateId.FULLTEXT_KNOWLEDGE_SEARCH: """
         CALL db.index.fulltext.queryNodes('knowledge_text', $ft_query)
         YIELD node AS n, score
-        WHERE n.scope_type IN $allowed_scopes
+        WHERE n.org = $org
+          AND n.scope_type IN $allowed_scopes
           AND n.status IN $allowed_statuses
           AND coalesce(n.binding_valid, true) = true
           AND ($repository IS NULL OR n.validity_repository = $repository)
@@ -40,6 +42,7 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
     QueryTemplateId.RESOLVE_TOPOLOGY_ENTITIES: """
         MATCH (n)
         WHERE (n:Component OR n:Module OR n:Interface OR n:Test)
+          AND n.org = $org
           AND ($repository IS NULL OR n.repository = $repository)
           AND (
               n.file_path IN $file_paths
@@ -53,9 +56,15 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
     QueryTemplateId.BOUNDED_SUBGRAPH_FETCH: """
         MATCH (seed)
         WHERE seed.id IN $seed_urns
-        MATCH (seed)-[r*1..3]-(nbr)
+          AND seed.org = $org
+        MATCH path = (seed)-[r*1..3]-(nbr)
         WHERE all(rel IN r WHERE type(rel) IN $allowed_edges)
           AND any(lbl IN labels(nbr) WHERE lbl IN $allowed_nodes)
+          AND all(
+              nd IN nodes(path)
+              WHERE coalesce(nd.org, $org) = $org
+                AND ($repository IS NULL OR coalesce(nd.repository, coalesce(nd.validity_repository, $repository)) = $repository)
+          )
         WITH nbr, r
         LIMIT $max_paths
         RETURN nbr.id AS node_id,
@@ -71,6 +80,8 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
     QueryTemplateId.ACTIVE_RULES_AND_PROCEDURES: """
         MATCH (n)
         WHERE (n:Rule OR n:Procedure OR n:Policy)
+          AND n.org = $org
+          AND n.scope_type IN $allowed_scopes
           AND n.status IN $allowed_statuses
           AND coalesce(n.binding_valid, true) = true
           AND ($repository IS NULL OR n.validity_repository = $repository)

@@ -114,7 +114,7 @@ async def test_i3_supervisor_adk_native_happy_path_to_approved(
 
     # 1. Final state & causal version chain
     assert final_state.execution.current_state == WorkflowState.APPROVED
-    assert final_state.identity.version == 7
+    assert final_state.identity.version == 8
     assert final_state.qa.verdict == Verdict.PASS
     assert final_state.review.decision == Verdict.APPROVE
     assert final_state.implementation.branch_name == "agent/task-i3-happy-001"
@@ -133,7 +133,7 @@ async def test_i3_supervisor_adk_native_happy_path_to_approved(
     assert persisted_state.execution.current_state == WorkflowState.APPROVED
 
     events = clean_postgres.get_events("i3-happy-001")
-    assert len(events) == 7
+    assert len(events) == 8
     assert verify_monotonic_event_versions(events) is True
 
     checkpoint = clean_postgres.get_latest_checkpoint("i3-happy-001")

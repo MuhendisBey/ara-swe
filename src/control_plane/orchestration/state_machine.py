@@ -21,6 +21,7 @@ ALLOWED_TRANSITIONS: dict[WorkflowState, set[WorkflowState]] = {
     },
     WorkflowState.QA_FAILED: {WorkflowState.IMPLEMENTING, WorkflowState.FAILED},
     WorkflowState.REVIEWING: {
+        WorkflowState.REVIEWING,
         WorkflowState.CHANGES_REQUESTED,
         WorkflowState.APPROVED,
         WorkflowState.FAILED,

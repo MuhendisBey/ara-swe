@@ -46,6 +46,8 @@ class ExecutionWorkspace(Protocol):
 
     def run_command(self, command: str, *, timeout_seconds: int = 120) -> CommandResult: ...
 
+    def run_argv(self, argv: list[str], *, timeout_seconds: int = 120) -> CommandResult: ...
+
     def git_diff(self, *, base_ref: str | None = None) -> str: ...
 
     def git_commit(self, message: str, *, add_all: bool = True) -> str: ...
@@ -71,6 +73,7 @@ class LocalBranchWorkspace:
         task_id: str,
         base_branch: str = "main",
         forbidden_patterns: list[str] | None = None,
+        protected_branches: set[str] | None = None,
     ) -> None:
         self._root = Path(repo_path).resolve()
         if not (self._root / ".git").exists():
@@ -81,6 +84,7 @@ class LocalBranchWorkspace:
         self._task_id = task_id
         self._base_branch = base_branch
         self._branch_name = f"agent/task-{task_id}"
+        self._protected_branches = set(protected_branches or {"main", "master"})
         self._write_lock = threading.Lock()
         patterns = forbidden_patterns if forbidden_patterns is not None else _DEFAULT_FORBIDDEN_PATTERNS
         self._forbidden_regexes = [re.compile(p, re.IGNORECASE) for p in patterns]
@@ -118,11 +122,11 @@ class LocalBranchWorkspace:
             if existing:
                 self._run_git("checkout", self._branch_name)
             else:
-                self._run_git("checkout", "-b", self._branch_name)
+                self._run_git("checkout", "-b", self._branch_name, self._base_branch)
 
     def _assert_not_protected_branch(self) -> None:
         branch = self._current_branch()
-        if branch in {"main", "master"}:
+        if branch in self._protected_branches:
             raise WorkspaceSecurityError(
                 f"Direct mutation of protected branch {branch!r} is forbidden",
                 details={"branch": branch, "expected_branch": self._branch_name},
@@ -195,8 +199,9 @@ class LocalBranchWorkspace:
                     f"Command blocked by tool policy: {command!r}",
                     details={"pattern": regex.pattern},
                 )
-        # Also block explicit git checkout main/master mutations via shell
-        if re.search(r"\bgit\s+(?:checkout|switch)\s+(?:main|master)\b", command):
+        # Also block explicit git checkout/switch to protected branches via shell
+        protected_pattern = "|".join(re.escape(b) for b in sorted(self._protected_branches))
+        if protected_pattern and re.search(rf"\bgit\s+(?:checkout|switch)\s+(?:{protected_pattern})\b", command):
             raise WorkspaceSecurityError(
                 f"Switching to protected branch via shell is forbidden: {command!r}"
             )
@@ -218,6 +223,31 @@ class LocalBranchWorkspace:
         duration_ms = int((time.monotonic() - start) * 1000)
         return CommandResult(
             command=command,
+            exit_code=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            duration_ms=duration_ms,
+        )
+
+    def run_argv(self, argv: list[str], *, timeout_seconds: int = 120) -> CommandResult:
+        import shlex
+        import time
+
+        joined = shlex.join(argv)
+        self.validate_command(joined)
+        start = time.monotonic()
+        proc = subprocess.run(
+            argv,
+            cwd=self._root,
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+        duration_ms = int((time.monotonic() - start) * 1000)
+        return CommandResult(
+            command=joined,
             exit_code=proc.returncode,
             stdout=proc.stdout,
             stderr=proc.stderr,

@@ -1,0 +1,13 @@
+profile: repository_explorer
+required_capabilities:
+  - code_read
+ordered_candidates:
+  - adk_native
+  - antigravity
+  - claude_code
+can_spawn: []
+context_token_budget: 16000
+max_tool_calls: 25
+max_wall_time_seconds: 480
+llm_model: "gemini-2.5-flash"
+reasoning_tier: standard

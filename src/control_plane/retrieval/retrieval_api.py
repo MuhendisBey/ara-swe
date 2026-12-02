@@ -76,6 +76,7 @@ class RetrievalAPI:
         all_symbols = sorted(set(request.symbols) | set(delta_symbols))
 
         resolved_entities = self._resolver.resolve(
+            org=query.org,
             repository=query.repository,
             file_paths=all_files,
             symbols=all_symbols,
@@ -85,7 +86,7 @@ class RetrievalAPI:
 
         # 2. Vector + fulltext + active rules/procedures via closed parameterized templates
         embedding = self._provider.embedder.embed(query.query_text)
-        ft_query = self._provider._escape_fulltext_query(query.query_text)
+        ft_query = self._provider.format_fulltext_query(query.query_text)
         hits_by_id: dict[str, MemoryHit] = {}
         semantic_scores: dict[str, float] = {}
 
@@ -94,6 +95,7 @@ class RetrievalAPI:
                 CYPHER_TEMPLATES[QueryTemplateId.VECTOR_LESSON_SEARCH],
                 k=max(query.limit * 2, 10),
                 embedding=embedding,
+                org=query.org,
                 allowed_scopes=allowed_scopes,
                 allowed_statuses=allowed_statuses,
                 repository=query.repository,
@@ -103,6 +105,7 @@ class RetrievalAPI:
                 ft_rows = session.run(
                     CYPHER_TEMPLATES[QueryTemplateId.FULLTEXT_KNOWLEDGE_SEARCH],
                     ft_query=ft_query,
+                    org=query.org,
                     allowed_scopes=allowed_scopes,
                     allowed_statuses=allowed_statuses,
                     repository=query.repository,
@@ -110,20 +113,20 @@ class RetrievalAPI:
                 ).data()
             rule_rows = session.run(
                 CYPHER_TEMPLATES[QueryTemplateId.ACTIVE_RULES_AND_PROCEDURES],
+                org=query.org,
+                allowed_scopes=allowed_scopes,
                 allowed_statuses=allowed_statuses,
                 repository=query.repository,
                 limit=query.limit,
             ).data()
 
             for row in vec_rows:
-                entry = self._provider._record_to_entry(row["n"], row["evidences"], row["targets"])
+                entry = self._provider.record_to_entry(row["n"], row["evidences"], row["targets"])
                 semantic_scores[entry.memory_id] = float(row["score"])
                 self._merge_hit(hits_by_id, entry, float(row["score"]), query)
 
             for row in ft_rows + rule_rows:
-                entry = self._provider._record_to_entry(row["n"], row["evidences"], row["targets"])
-                if entry.scope_type not in query.allowed_scopes:
-                    continue
+                entry = self._provider.record_to_entry(row["n"], row["evidences"], row["targets"])
                 self._merge_hit(hits_by_id, entry, float(row["score"]), query)
 
             # 3. Bounded traversal + Ephemeral What-If Overlay (ADR-016)
@@ -132,6 +135,8 @@ class RetrievalAPI:
                 subgraph = self._fetch_bounded_subgraph(
                     session,
                     seed_urns=seed_urns,
+                    org=query.org,
+                    repository=query.repository,
                     resolved_entities=resolved_entities,
                     max_nodes=request.max_nodes,
                     max_paths=request.max_paths,
@@ -199,6 +204,8 @@ class RetrievalAPI:
         session: Any,
         *,
         seed_urns: list[str],
+        org: str,
+        repository: str | None,
         resolved_entities: list[ResolvedEntity],
         max_nodes: int,
         max_paths: int,
@@ -220,6 +227,8 @@ class RetrievalAPI:
         rows = session.run(
             CYPHER_TEMPLATES[QueryTemplateId.BOUNDED_SUBGRAPH_FETCH],
             seed_urns=seed_urns,
+            org=org,
+            repository=repository,
             allowed_edges=sorted(ALLOWED_OVERLAY_EDGES),
             allowed_nodes=sorted(ALLOWED_OVERLAY_NODES),
             max_paths=max_paths,
