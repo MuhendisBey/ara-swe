@@ -1,0 +1,526 @@
+"""ADK Native Reference Runtime built on Google ADK 2.15.1 (ADR-001, ADR-004)."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import AsyncGenerator
+from typing import Any
+
+from google.adk.agents import LlmAgent
+from google.adk.models import BaseLlm, LlmRequest, LlmResponse
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.adk.tools import FunctionTool
+from google.genai import types
+from pydantic import PrivateAttr
+from ulid import ULID
+
+from control_plane.domain.artifacts import ArtifactRef
+from control_plane.domain.enums import (
+    AgentProfileName,
+    ResumeMode,
+    RuntimeInvocationStatus,
+    Verdict,
+)
+from control_plane.domain.messages import FindingItem, InvocationBudget, QACheckResult
+from control_plane.memory.contracts import (
+    EvidenceRef,
+    MemoryCandidate,
+    MemoryType,
+    RepositoryValidity,
+)
+from control_plane.runtimes.contracts import (
+    AgentResult,
+    CancelResult,
+    ContextPack,
+    PortableCheckpoint,
+    RuntimeCapabilities,
+    RuntimeHealth,
+)
+from control_plane.tools.contracts import ToolExecutionContext, ToolResult
+from control_plane.tools.registry import ToolRegistry
+
+
+class DeterministicADKLlm(BaseLlm):
+    """Deterministic BaseLlm driving real ADK LlmAgent -> FunctionTool execution loops."""
+
+    model: str = "deterministic-adk-v1"
+    _scripted_calls: list[tuple[str, dict[str, Any]]] = PrivateAttr(default_factory=list)
+    _final_payload: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    def __init__(
+        self,
+        *,
+        scripted_calls: list[tuple[str, dict[str, Any]]],
+        final_payload: dict[str, Any],
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._scripted_calls = list(scripted_calls)
+        self._final_payload = dict(final_payload)
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse, None]:
+        completed_calls = sum(
+            1
+            for content in (llm_request.contents or [])
+            for part in (content.parts or [])
+            if part.function_response is not None
+        )
+        if completed_calls < len(self._scripted_calls):
+            tool_name, args = self._scripted_calls[completed_calls]
+            yield LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_function_call(name=tool_name, args=args)],
+                ),
+                usage_metadata=types.GenerateContentResponseUsageMetadata(
+                    prompt_token_count=120,
+                    candidates_token_count=32,
+                    total_token_count=152,
+                ),
+            )
+            return
+
+        yield LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[types.Part.from_text(text=json.dumps(self._final_payload))],
+            ),
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=140,
+                candidates_token_count=48,
+                total_token_count=188,
+            ),
+        )
+
+
+class ADKNativeRuntime:
+    """Mandatory Reference Runtime (ADR-004) executing via Google ADK Runner + FunctionTools."""
+
+    def __init__(
+        self,
+        tool_registry: ToolRegistry,
+        *,
+        llm_mode: str | None = None,
+    ) -> None:
+        self._registry = tool_registry
+        self._llm_mode = llm_mode or os.getenv("CONTROL_PLANE_LLM_MODE", "deterministic")
+        self._session_service = InMemorySessionService()
+        self._cancelled: set[str] = set()
+
+    def runtime_id(self) -> str:
+        return "adk_native"
+
+    def health(self) -> RuntimeHealth:
+        return RuntimeHealth(
+            runtime_id="adk_native",
+            healthy=True,
+            is_programmatic=True,
+            reason="ok",
+        )
+
+    def capabilities(self) -> RuntimeCapabilities:
+        return RuntimeCapabilities(
+            runtime_id="adk_native",
+            capabilities=set(),
+            supports_warm_resume=True,
+            supports_tool_injection=True,
+        )
+
+    async def invoke(
+        self,
+        profile: AgentProfileName,
+        context_pack: ContextPack,
+        budget: InvocationBudget,
+        tools: list[Any] | None = None,
+    ) -> AgentResult:
+        return await self._execute_adk(
+            profile=profile,
+            context_pack=context_pack,
+            budget=budget,
+            resume_mode=ResumeMode.COLD,
+        )
+
+    async def resume(
+        self,
+        checkpoint: PortableCheckpoint,
+        context_pack: ContextPack,
+        budget: InvocationBudget,
+        tools: list[Any] | None = None,
+    ) -> AgentResult:
+        target = checkpoint.next_profile or context_pack.target_profile
+        return await self._execute_adk(
+            profile=target,
+            context_pack=context_pack,
+            budget=budget,
+            resume_mode=ResumeMode.CROSS_RUNTIME,
+        )
+
+    async def cancel(self, invocation_id: str) -> CancelResult:
+        self._cancelled.add(invocation_id)
+        return CancelResult(target_id=invocation_id, cancelled=True, reason="marked cancelled")
+
+    async def _execute_adk(
+        self,
+        *,
+        profile: AgentProfileName,
+        context_pack: ContextPack,
+        budget: InvocationBudget,
+        resume_mode: ResumeMode,
+    ) -> AgentResult:
+        start = time.monotonic()
+        invocation_id = f"inv-{ULID()}"
+        session_id = f"adk-sess-{ULID()}"
+        collected_results: list[ToolResult] = []
+        collected_artifacts: list[ArtifactRef] = []
+        tool_call_seq = 0
+
+        def _exec_tool(canonical_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+            nonlocal tool_call_seq
+            tool_call_seq += 1
+            if tool_call_seq > budget.max_tool_calls:
+                return {"status": "error", "summary": "max_tool_calls budget exceeded"}
+            ctx = ToolExecutionContext(
+                task_id=context_pack.task_id,
+                correlation_id=context_pack.correlation_id,
+                actor_profile=profile,
+                idempotency_key=f"{context_pack.task_id}:{invocation_id}:{tool_call_seq}",
+                workspace_branch=context_pack.branch_name,
+            )
+            res = self._registry.execute(canonical_name, payload, ctx)
+            collected_results.append(res)
+            collected_artifacts.extend(res.artifact_refs)
+            return res.model_dump(mode="json")
+
+        adk_tools = self._build_adk_tools(profile, _exec_tool)
+        scripted_calls, final_payload = self._plan_deterministic_actions(profile, context_pack)
+
+        if self._llm_mode == "gemini" and os.getenv("GEMINI_API_KEY"):
+            model: str | BaseLlm = os.getenv("CONTROL_PLANE_GEMINI_MODEL", "gemini-2.5-flash")
+        else:
+            model = DeterministicADKLlm(
+                scripted_calls=scripted_calls,
+                final_payload=final_payload,
+            )
+
+        agent = LlmAgent(
+            name=f"cp_{profile.value}_agent",
+            description=f"Control Plane {profile.value} runtime agent",
+            model=model,
+            instruction=(
+                f"You are executing profile {profile.value} for task {context_pack.task_id}. "
+                f"Objective: {context_pack.objective}. Use only the provided workspace tools."
+            ),
+            tools=adk_tools,
+        )
+        runner = Runner(
+            app_name="control_plane",
+            agent=agent,
+            session_service=self._session_service,
+            auto_create_session=True,
+        )
+
+        tokens_used = 0
+        final_text = ""
+        prompt_text = json.dumps(
+            {
+                "task_id": context_pack.task_id,
+                "profile": profile.value,
+                "objective": context_pack.objective,
+                "acceptance_criteria": context_pack.acceptance_criteria,
+                "branch_name": context_pack.branch_name,
+                "changed_files": context_pack.changed_files,
+                "simulated_impact": context_pack.simulated_impact[:10],
+            }
+        )
+        async for event in runner.run_async(
+            user_id="supervisor",
+            session_id=session_id,
+            new_message=types.Content(role="user", parts=[types.Part.from_text(text=prompt_text)]),
+        ):
+            if event.usage_metadata and event.usage_metadata.total_token_count:
+                tokens_used += int(event.usage_metadata.total_token_count)
+            if event.content and event.content.parts:
+                for part in event.content.parts:
+                    if part.text:
+                        final_text = part.text
+
+        duration_ms = int((time.monotonic() - start) * 1000)
+        return self._synthesize_agent_result(
+            invocation_id=invocation_id,
+            session_id=session_id,
+            profile=profile,
+            resume_mode=resume_mode,
+            context_pack=context_pack,
+            tool_results=collected_results,
+            artifact_refs=collected_artifacts,
+            final_text=final_text,
+            tokens_used=tokens_used,
+            duration_ms=duration_ms,
+        )
+
+    def _build_adk_tools(
+        self,
+        profile: AgentProfileName,
+        exec_fn: Any,
+    ) -> list[FunctionTool]:
+        resolved = self._registry.resolve_tools(profile)
+        tools: list[FunctionTool] = []
+
+        if "list_files" in resolved:
+            def list_files(subdir: str = ".") -> dict[str, Any]:
+                """List files inside the isolated ExecutionWorkspace."""
+                return exec_fn("list_files", {"subdir": subdir})
+            tools.append(FunctionTool(list_files))
+
+        if "code_read" in resolved:
+            def code_read(path: str) -> dict[str, Any]:
+                """Read a file inside the isolated ExecutionWorkspace."""
+                return exec_fn("code_read", {"path": path})
+            tools.append(FunctionTool(code_read))
+
+        if "code_write" in resolved:
+            def code_write(path: str, content: str) -> dict[str, Any]:
+                """Write a file inside the isolated ExecutionWorkspace."""
+                return exec_fn("code_write", {"path": path, "content": content})
+            tools.append(FunctionTool(code_write))
+
+        if "run_unit_tests" in resolved:
+            def run_unit_tests(target: str = "tests") -> dict[str, Any]:
+                """Run pytest unit tests inside the isolated ExecutionWorkspace."""
+                return exec_fn("run_unit_tests", {"target": target})
+            tools.append(FunctionTool(run_unit_tests))
+
+        if "run_static_analysis" in resolved:
+            def run_static_analysis() -> dict[str, Any]:
+                """Run deterministic Python static analysis inside the isolated ExecutionWorkspace."""
+                return exec_fn("run_static_analysis", {})
+            tools.append(FunctionTool(run_static_analysis))
+
+        if "run_build" in resolved:
+            def run_build() -> dict[str, Any]:
+                """Verify Python build/syntax inside the isolated ExecutionWorkspace."""
+                return exec_fn("run_build", {})
+            tools.append(FunctionTool(run_build))
+
+        if "git_status" in resolved:
+            def git_status() -> dict[str, Any]:
+                """Inspect git branch and HEAD commit."""
+                return exec_fn("git_status", {})
+            tools.append(FunctionTool(git_status))
+
+        if "git_diff" in resolved:
+            def git_diff(base_ref: str = "main") -> dict[str, Any]:
+                """Inspect git diff against base branch."""
+                return exec_fn("git_diff", {"base_ref": base_ref})
+            tools.append(FunctionTool(git_diff))
+
+        if "git_commit" in resolved:
+            def git_commit(message: str) -> dict[str, Any]:
+                """Commit workspace changes to the isolated task branch."""
+                return exec_fn("git_commit", {"message": message})
+            tools.append(FunctionTool(git_commit))
+
+        return tools
+
+    @staticmethod
+    def _plan_deterministic_actions(
+        profile: AgentProfileName,
+        context_pack: ContextPack,
+    ) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, Any]]:
+        if profile == AgentProfileName.DEVELOPER:
+            calls: list[tuple[str, dict[str, Any]]] = [("list_files", {"subdir": "."})]
+            planned_edits: dict[str, str] = dict(context_pack.extra.get("planned_edits", {}))
+            for rel_path, content in planned_edits.items():
+                calls.append(("code_write", {"path": rel_path, "content": content}))
+            calls.append(("run_build", {}))
+            calls.append(("run_unit_tests", {"target": "tests"}))
+            calls.append(("git_commit", {"message": f"feat({context_pack.task_id}): {context_pack.objective[:60]}"}))
+            return calls, {"summary": "Developer implementation and unit tests completed"}
+
+        if profile == AgentProfileName.QA:
+            calls = [
+                ("run_static_analysis", {}),
+                ("run_unit_tests", {"target": "tests"}),
+            ]
+            return calls, {"summary": "QA independent validation completed"}
+
+        if profile == AgentProfileName.REVIEWER:
+            calls = [
+                ("git_status", {}),
+                ("git_diff", {"base_ref": "main"}),
+            ]
+            for rel in context_pack.changed_files[:3]:
+                calls.append(("code_read", {"path": rel}))
+            return calls, {"summary": "Reviewer verification completed"}
+
+        return [("list_files", {"subdir": "."})], {"summary": f"Completed {profile.value}"}
+
+    @staticmethod
+    def _synthesize_agent_result(
+        *,
+        invocation_id: str,
+        session_id: str,
+        profile: AgentProfileName,
+        resume_mode: ResumeMode,
+        context_pack: ContextPack,
+        tool_results: list[ToolResult],
+        artifact_refs: list[ArtifactRef],
+        final_text: str,
+        tokens_used: int,
+        duration_ms: int,
+    ) -> AgentResult:
+        changed_files: list[str] = []
+        commits: list[str] = []
+        dev_tests: list[str] = []
+        qa_checks: list[QACheckResult] = []
+        findings: list[FindingItem] = []
+        memory_candidates: list[MemoryCandidate] = []
+        verdict = Verdict.PASS
+
+        for tr in tool_results:
+            if tr.tool == "code_write" and tr.status == "ok":
+                path = tr.structured.get("path")
+                if path:
+                    changed_files.append(path)
+                    if path.startswith("tests/") or "test_" in path:
+                        dev_tests.append(path)
+            elif tr.tool == "git_commit" and tr.status == "ok":
+                sha = tr.structured.get("commit_sha")
+                if sha:
+                    commits.append(sha)
+            elif tr.tool == "run_unit_tests":
+                passed = bool(tr.structured.get("passed", tr.status == "ok"))
+                qa_checks.append(
+                    QACheckResult(
+                        check_name="pytest",
+                        verdict=Verdict.PASS if passed else Verdict.FAIL,
+                        summary=tr.summary,
+                        command="pytest tests -v",
+                        exit_code=tr.exit_code,
+                        artifact_refs=tr.artifact_refs,
+                    )
+                )
+                if not passed:
+                    verdict = Verdict.FAIL
+                    findings.append(
+                        FindingItem(
+                            finding_id=f"find-{ULID()}",
+                            severity="error",
+                            summary=f"Unit test failure: {tr.summary}",
+                            evidence_artifact_ids=[r.artifact_id for r in tr.artifact_refs],
+                        )
+                    )
+            elif tr.tool == "run_static_analysis":
+                passed = bool(tr.structured.get("passed", tr.status == "ok"))
+                qa_checks.append(
+                    QACheckResult(
+                        check_name="static_analysis",
+                        verdict=Verdict.PASS if passed else Verdict.FAIL,
+                        summary=tr.summary,
+                        exit_code=tr.exit_code,
+                        artifact_refs=tr.artifact_refs,
+                    )
+                )
+                if not passed:
+                    verdict = Verdict.FAIL
+                    findings.append(
+                        FindingItem(
+                            finding_id=f"find-{ULID()}",
+                            severity="error",
+                            summary=f"Static analysis failure: {tr.summary}",
+                            evidence_artifact_ids=[r.artifact_id for r in tr.artifact_refs],
+                        )
+                    )
+
+        if profile == AgentProfileName.QA and verdict == Verdict.PASS and artifact_refs:
+            ev_refs = [EvidenceRef.from_artifact(ref) for ref in artifact_refs[:2]]
+            commit_ref = commits[-1] if commits else (
+                context_pack.checkpoint.commits[-1]
+                if context_pack.checkpoint and context_pack.checkpoint.commits
+                else "HEAD"
+            )
+            memory_candidates.append(
+                MemoryCandidate(
+                    candidate_id=f"qa-lesson-{context_pack.task_id}",
+                    statement=f"Verified implementation for '{context_pack.objective}' passes pytest and static analysis",
+                    summary=f"QA verified: {context_pack.objective[:80]}",
+                    type=MemoryType.LESSON,
+                    producer_profile=profile.value,
+                    runtime_id="adk_native",
+                    source_session_id=session_id,
+                    task_id=context_pack.task_id,
+                    evidence_refs=ev_refs,
+                    repository_validity=RepositoryValidity(
+                        repository=context_pack.repository_path.rsplit("/", 1)[-1],
+                        branch=context_pack.branch_name or "main",
+                        commit=commit_ref,
+                        files=list(context_pack.changed_files),
+                    ),
+                    confidence=0.9,
+                )
+            )
+
+        if profile == AgentProfileName.REVIEWER:
+            diff_res = next((tr for tr in tool_results if tr.tool == "git_diff"), None)
+            status_res = next((tr for tr in tool_results if tr.tool == "git_status"), None)
+            on_protected = (
+                status_res is not None
+                and status_res.structured.get("branch_name") in {"main", "master"}
+            )
+            has_diff = bool(diff_res and diff_res.structured.get("has_changes"))
+            if on_protected:
+                verdict = Verdict.CHANGES_REQUESTED
+                findings.append(
+                    FindingItem(
+                        finding_id=f"find-{ULID()}",
+                        severity="blocker",
+                        summary="Changes must be isolated on agent/task branch, not main/master",
+                    )
+                )
+            elif not has_diff:
+                verdict = Verdict.CHANGES_REQUESTED
+                findings.append(
+                    FindingItem(
+                        finding_id=f"find-{ULID()}",
+                        severity="error",
+                        summary="Empty git diff against base branch",
+                    )
+                )
+            else:
+                verdict = Verdict.APPROVE
+
+        summary = final_text
+        try:
+            parsed = json.loads(final_text)
+            if isinstance(parsed, dict) and "summary" in parsed:
+                summary = str(parsed["summary"])
+        except json.JSONDecodeError:
+            summary = final_text
+
+        return AgentResult(
+            invocation_id=invocation_id,
+            runtime_id="adk_native",
+            runtime_session_id=session_id,
+            profile=profile,
+            status=RuntimeInvocationStatus.COMPLETED,
+            resume_mode_used=resume_mode,
+            summary=summary or f"{profile.value} completed",
+            verdict=verdict,
+            changed_files=changed_files,
+            commits=commits,
+            developer_tests=dev_tests,
+            qa_checks=qa_checks,
+            findings=findings,
+            artifact_refs=artifact_refs,
+            memory_candidates=memory_candidates,
+            tokens_used=tokens_used,
+            tool_calls_used=len(tool_results),
+            duration_ms=duration_ms,
+        )
