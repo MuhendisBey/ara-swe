@@ -1,0 +1,22 @@
+profile: developer
+required_capabilities:
+  - code_read
+  - code_write
+  - shell
+  - git
+  - build
+  - unit_test
+ordered_candidates:
+  - antigravity
+  - copilot
+  - claude_code
+  - codex
+  - adk_native
+can_spawn:
+  - repository_explorer
+  - debugger
+  - test_explorer
+  - api_specialist
+context_token_budget: 60000
+max_tool_calls: 25
+max_wall_time_seconds: 480

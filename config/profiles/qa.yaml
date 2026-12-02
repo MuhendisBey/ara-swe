@@ -1,0 +1,15 @@
+profile: qa
+required_capabilities:
+  - shell
+  - build
+  - unit_test
+  - static_analysis
+ordered_candidates:
+  - adk_native
+  - antigravity
+  - copilot
+  - claude_code
+can_spawn: []
+context_token_budget: 32000
+max_tool_calls: 25
+max_wall_time_seconds: 480

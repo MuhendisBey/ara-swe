@@ -1,0 +1,18 @@
+# Hard Ceiling Runtime Policies (ADR-015)
+version: "1.0"
+hard_ceiling:
+  require_programmatic_runtime: true
+  forbid_ide_surface_automation: true
+  always_fallback_to_adk_native: true
+  deny_unvalidated_lessons: true
+  max_depth: 2
+  max_children_per_parent: 3
+  max_total_agents_per_task: 12
+  max_review_fix_iterations: 3
+  max_parallel_invocations: 4
+  max_tool_calls_per_child: 25
+  max_child_wall_time_seconds: 480
+  child_spawn_budget_fraction: 0.35
+  compaction_trigger_ratio: 0.80
+  max_concurrent_high_reasoning: 2
+  denied_runtimes: []

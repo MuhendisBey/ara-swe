@@ -1,0 +1,13 @@
+profile: reviewer
+required_capabilities:
+  - code_read
+  - git_diff
+ordered_candidates:
+  - adk_native
+  - claude_code
+  - copilot
+  - antigravity
+can_spawn: []
+context_token_budget: 32000
+max_tool_calls: 25
+max_wall_time_seconds: 480

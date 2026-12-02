@@ -1,0 +1,12 @@
+profile: production_verifier
+required_capabilities:
+  - http
+  - browser
+  - observability
+ordered_candidates:
+  - antigravity
+  - adk_native
+can_spawn: []
+context_token_budget: 24000
+max_tool_calls: 25
+max_wall_time_seconds: 480

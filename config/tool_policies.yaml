@@ -1,0 +1,19 @@
+# Hard Ceiling Tool Policies (ADR-009, ADR-015, ADR-018)
+version: "1.0"
+hard_ceiling:
+  denied_capabilities: []
+  denied_tools: []
+  duplicate_tool_precedence:
+    - injected_provider
+    - runtime_native
+  require_idempotency_key_for_mutating_tools: true
+  protected_branches:
+    - main
+    - master
+  forbidden_command_patterns:
+    - '\brm\s+-rf\s+/'
+    - '\bgit\s+push\s+--force\b'
+    - '\bgit\s+reset\s+--hard\b'
+    - '\bcurl\b.*\|\s*(?:bash|sh)\b'
+    - '\bsudo\b'
+    - '\bchmod\s+777\b'
