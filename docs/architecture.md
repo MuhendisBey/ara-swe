@@ -57,11 +57,11 @@ stateDiagram-v2
 | Layer | Responsibility | Key Modules |
 | :--- | :--- | :--- |
 | Domain | Pure Pydantic v2 contracts, URNs, ontology, errors | `src/control_plane/domain/` |
-| Persistence | Single-writer PG store & transactional outbox | `src/control_plane/persistence/` |
-| Memory | Neo4j provider, Topology Sync, Binding Gate, Outbox Worker | `src/control_plane/memory/` |
-| Retrieval | Closed Cypher templates, Entity Resolution, Overlay Simulator, Reranker | `src/control_plane/retrieval/` |
+| Persistence | Single-writer PG store, snapshots, & transactional outbox | `src/control_plane/persistence/` |
+| Memory | Neo4j provider (`LocalDeterministicEmbedder` / `GeminiEmbeddingProvider`), Topology Sync, Binding Gate, Outbox Worker | `src/control_plane/memory/` |
+| Retrieval | Closed Cypher templates (multi-tenant `org` + scope), Entity Resolution, Overlay Simulator, Reranker | `src/control_plane/retrieval/` |
 | Context | Role-specific `ContextComposer`, compaction, `PortableCheckpoint` | `src/control_plane/context/` |
-| Runtimes | `RuntimeRouter`, `EffectiveCapabilities`, `ADKNativeRuntime` | `src/control_plane/runtimes/` |
-| Tools | `LocalBranchWorkspace`, providers, `ToolRegistry`, `ToolPolicyEngine` | `src/control_plane/tools/` |
-| Orchestration | State machine, budgets, delegation, policy engine, `MessageBus` | `src/control_plane/orchestration/` |
-| Agents | `Supervisor` + role builders + ADK `root_agent` | `src/control_plane/agents/`, `src/control_plane/agent.py` |
+| Runtimes | `RuntimeRouter`, `EffectiveCapabilities`, `ADKNativeRuntime`, programmatic adapters (`antigravity`, `copilot`, `claude_code`, `codex`) | `src/control_plane/runtimes/` |
+| Tools | `LocalBranchWorkspace`, fs/git/shell/deploy/verify providers, `ToolRegistry` (A8 offloading), `ToolPolicyEngine` | `src/control_plane/tools/` |
+| Orchestration | State machine, budgets, `DelegationGuard` (`D06`), policy engine, `MessageBus` | `src/control_plane/orchestration/` |
+| Agents | `Supervisor` (bounded loops, failover, warm/cold/cross-runtime resume, deploy/verify) + ADK `root_agent` | `src/control_plane/agents/`, `src/control_plane/agent.py` |
