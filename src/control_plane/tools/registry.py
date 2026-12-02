@@ -1,11 +1,13 @@
-"""Portable ToolRegistry with duplicate-tool precedence and policy enforcement (ADR-009, ADR-015)."""
+"""Portable ToolRegistry with duplicate-tool precedence, policy enforcement, and artifact offloading."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.domain.enums import AgentProfileName, Capability
 from control_plane.tools.contracts import (
     ToolDefinition,
@@ -26,10 +28,18 @@ class RegisteredTool(BaseModel):
 
 
 class ToolRegistry:
-    """Resolves healthy ToolProviders, enforces duplicate-tool precedence, and gates tool execution."""
+    """Resolves healthy ToolProviders, enforces duplicate-tool precedence, and offloads large outputs (A6, A8)."""
 
-    def __init__(self, policy_engine: ToolPolicyEngine | None = None) -> None:
+    def __init__(
+        self,
+        policy_engine: ToolPolicyEngine | None = None,
+        *,
+        artifact_store: MinioArtifactStore | None = None,
+        large_output_threshold_bytes: int = 4096,
+    ) -> None:
         self._policy = policy_engine or ToolPolicyEngine()
+        self._artifacts = artifact_store
+        self._large_output_threshold_bytes = large_output_threshold_bytes
         self._providers: dict[str, tuple[ToolProvider, str]] = {}
 
     def register_provider(
@@ -116,4 +126,38 @@ class ToolRegistry:
             neo4j_policies=neo4j_policies,
         )
         provider, _ = self._providers[entry.provider_id]
-        return provider.execute(entry.definition.name, typed_input, context)
+        result = provider.execute(entry.definition.name, typed_input, context)
+        return self._maybe_offload_large_output(result, context)
+
+    def _maybe_offload_large_output(
+        self,
+        result: ToolResult,
+        context: ToolExecutionContext,
+    ) -> ToolResult:
+        if self._artifacts is None or not result.structured:
+            return result
+        serialized = json.dumps(result.structured, sort_keys=True)
+        if len(serialized.encode("utf-8")) <= self._large_output_threshold_bytes:
+            return result
+
+        ref = self._artifacts.put_artifact(
+            task_id=context.task_id,
+            name=f"tool_{result.tool}_output.json",
+            content=serialized,
+            content_type="application/json",
+            summary=f"Offloaded large output from {result.tool} ({len(serialized)} bytes)",
+        )
+        refs = [*result.artifact_refs, ref]
+        return result.model_copy(
+            update={
+                "artifact_refs": refs,
+                "structured": {
+                    "offloaded": True,
+                    "artifact_id": ref.artifact_id,
+                    "uri": ref.uri,
+                    "sha256": ref.sha256,
+                    "size_bytes": ref.size_bytes,
+                    "preview": serialized[:256],
+                },
+            }
+        )
