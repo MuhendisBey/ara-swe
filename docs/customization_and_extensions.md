@@ -1,0 +1,151 @@
+# Customization & Extension Guide (`v1.2 Reconciled`)
+
+This guide explains every supported extension surface in the Control Plane: agent profiles, LLM/embedding settings, Hard-Ceiling policies, `ToolProvider` plugins (including MCP wrappers), programmatic external runtimes, Cypher retrieval templates, and memory governance rules.
+
+---
+
+## 1. Agent Profile & LLM Customization (`config/profiles/*.yaml`)
+
+Each specialist profile is declared as a standalone YAML file validated by `ProfileConfig` (`src/control_plane/config.py`):
+
+| Field | Type / Values | Effect |
+| :--- | :--- | :--- |
+| `profile` | `AgentProfileName` | Matches enum (`developer`, `qa`, `reviewer`, `deployment`, `production_verifier`, `repository_explorer`, `debugger`, `test_explorer`, `api_specialist`) |
+| `required_capabilities` | `list[Capability]` | Mandatory capabilities checked by `RuntimeRouter` against `EffectiveCapabilities` before dispatch |
+| `ordered_candidates` | `list[str]` | Ordered runtime preference list (e.g., `["antigravity", "copilot", "claude_code", "codex", "adk_native"]`) |
+| `can_spawn` | `list[AgentProfileName]` | Allowed specialist child profiles enforced by `DelegationGuard` (`D06`) |
+| `context_token_budget` | `int` | Triggers Control Plane compaction when context exceeds `compaction_trigger_ratio * context_token_budget` (default `0.80`) |
+| `max_tool_calls` | `int` | Maximum tool invocations per turn (`InvocationBudget`) |
+| `max_wall_time_seconds` | `int` | Per-invocation wall-clock ceiling |
+| `llm_model` | `str` | Per-profile Gemini model (defaults: `gemini-2.5-pro` for `developer`/`reviewer`/`debugger`; `gemini-2.5-flash` for others) |
+| `reasoning_tier` | `"high" \| "standard"` | Constrained by `max_concurrent_high_reasoning` in `runtime_policies.yaml` |
+
+### Environment Variable Overrides (`ControlPlaneSettings`)
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `CONTROL_PLANE_LLM_MODE` | `"deterministic"` | Set `"gemini"` (with `GEMINI_API_KEY`) to enable live Gemini execution in `ADKNativeRuntime` |
+| `CONTROL_PLANE_LLM_MODEL` / `CONTROL_PLANE_GEMINI_MODEL` | `None` | Global override replacing every profile's YAML `llm_model` |
+| `GEMINI_API_KEY` | *(unset)* | API credential for live Gemini LLM & embedding calls (never commit to Git) |
+| `EMBEDDING_MODE` | `"deterministic"` | `"deterministic"` (`LocalDeterministicEmbedder`) or `"gemini"` (`GeminiEmbeddingProvider`) |
+| `EMBEDDING_MODEL` | `"gemini-embedding-2"` | Embedding model name when `EMBEDDING_MODE=gemini` |
+| `EMBEDDING_DIMENSIONS` | `64` (det) / `768` (gemini) | Vector index dimensionality (`Matryoshka` `output_dimensionality`) |
+| `POSTGRES_DSN` | `postgresql://control_plane:control_plane_local_dev@127.0.0.1:5432/control_plane` | Operational PostgreSQL store DSN |
+| `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD` | `bolt://127.0.0.1:7687` / `neo4j` / `neo4j_local_dev` | Neo4j Knowledge Graph connection |
+| `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_SECURE` | `127.0.0.1:9000` / `control-plane-artifacts` / `false` | Object storage endpoint |
+
+---
+
+## 2. Hard-Ceiling Policies (`ADR-015`: `YAML > Neo4j`)
+
+Platform guardrails live in GitOps-managed YAML and act as an immutable **Hard Ceiling**. Additive rules stored in Neo4j (`Policy`, `Rule`, `Guardrail`) can tighten restrictions further, **never** loosen YAML denials or raise YAML budgets.
+
+### `config/runtime_policies.yaml`
+Controls delegation, iteration bounds, memory safety, and runtime availability:
+- `require_programmatic_runtime: true` & `forbid_ide_surface_automation: true`
+- `always_fallback_to_adk_native: true`
+- `deny_unvalidated_lessons: true`
+- `max_depth: 2`, `max_children_per_parent: 3`, `max_total_agents_per_task: 12`
+- `max_review_fix_iterations: 3`
+- `max_parallel_invocations: 4`, `max_concurrent_high_reasoning: 2`
+- `max_tool_calls_per_child: 25`, `max_child_wall_time_seconds: 480`, `child_spawn_budget_fraction: 0.35`
+- `compaction_trigger_ratio: 0.80`
+- `denied_runtimes: []` (add runtime IDs such as `["codex"]` to block routing globally)
+
+### `config/tool_policies.yaml`
+Controls tool sandboxing, branch protection, and capability precedence:
+- `denied_capabilities` & `denied_tools` — globally forbidden capabilities/tools.
+- `duplicate_tool_precedence: [injected_provider, runtime_native]` — injected Control Plane `ToolProvider`s win over external runtime built-ins (`ToolPolicyEngine`).
+- `require_idempotency_key_for_mutating_tools: true` — enforces idempotency keys on `code_write`, `git_commit`, `deploy_release`, `rollback_release`.
+- `protected_branches: [main, master]` — passed directly into `LocalBranchWorkspace` so mutations on protected branches fail fast.
+- `forbidden_command_patterns` — regex deny-list enforced by `LocalBranchWorkspace.run_command()` (blocks destructive `rm -rf /`, `git push --force`, `git reset --hard`, `curl ... | bash`, `sudo`, `chmod 777`).
+
+---
+
+## 3. Extending Tools & Integrating MCP Servers (`src/control_plane/tools/`)
+
+`EffectiveCapabilities = (RuntimeNative U InjectedToolProviders) - PolicyDenied`.
+
+Per `ADR-009`, external integrations and MCP servers enter strictly as **Agent-to-Tool** `ToolProvider` implementations (never Agent-to-Agent state owners). Every provider implements the `ToolProvider` protocol (`src/control_plane/tools/contracts.py`):
+
+```python
+from typing import Any
+from control_plane.domain.enums import AgentProfileName, Capability
+from control_plane.memory.contracts import ProviderHealth
+from control_plane.runtimes.contracts import CancelResult
+from control_plane.tools.contracts import ToolDefinition, ToolExecutionContext, ToolResult
+
+class CustomSecurityScannerProvider:
+    def provider_id(self) -> str:
+        return "custom_security_scanner"
+
+    def health(self) -> ProviderHealth:
+        return ProviderHealth(provider_id=self.provider_id(), healthy=True)
+
+    def capabilities(self) -> set[Capability]:
+        return {Capability.STATIC_ANALYSIS}
+
+    def tool_definitions(self, profile: AgentProfileName) -> list[ToolDefinition]:
+        if profile not in {AgentProfileName.QA, AgentProfileName.REVIEWER}:
+            return []
+        return [
+            ToolDefinition(
+                name="scan_dependencies",
+                canonical_name="scan_dependencies",
+                capability=Capability.STATIC_ANALYSIS,
+                description="Run dependency vulnerability scan inside the task workspace.",
+                mutating=False,
+            )
+        ]
+
+    def execute(
+        self, tool_name: str, typed_input: dict[str, Any], context: ToolExecutionContext
+    ) -> ToolResult:
+        return ToolResult(
+            tool=tool_name,
+            status="ok",
+            summary="No known CVEs found.",
+            structured={"passed": True, "findings": []},
+        )
+
+    def cancel(self, tool_call_id: str) -> CancelResult:
+        return CancelResult(target_id=tool_call_id, cancelled=False, reason="sync scan")
+```
+
+Wire custom providers (or an MCP tool bridge wrapping an MCP client) directly into `Supervisor`:
+
+```python
+supervisor = Supervisor(
+    pg_store=pg,
+    neo4j_provider=neo4j_provider,
+    retrieval_api=retrieval_api,
+    artifact_store=minio,
+    extra_tool_providers=[CustomSecurityScannerProvider()],
+)
+```
+
+`ToolRegistry` automatically handles policy checks (`ToolPolicyEngine`), idempotency key validation, `UsageTelemetry` counting, and >4 KB raw payload offloading to MinIO while keeping small control keys (`passed`, `has_changes`, `commit_sha`, etc.) inline.
+
+---
+
+## 4. Extending Programmatic External Runtimes (`src/control_plane/runtimes/`)
+
+`ADR-005` permits external coding runtimes **only** via programmatic SDK/CLI/ACP interfaces (`AntigravityRuntime`, `CopilotRuntime`, `ClaudeCodeRuntime`, `CodexRuntime` inheriting from `ProgrammaticAdapterBase`).
+
+To connect a new programmatic runtime:
+1. Subclass `ProgrammaticAdapterBase` (`src/control_plane/runtimes/adapters/base_programmatic.py`) or implement the `WorkerRuntime` protocol (`src/control_plane/runtimes/contracts.py`):
+   - `runtime_id()`, `health()` (`is_programmatic=True` required), `capabilities()`, `execute()`, `resume()`, `cancel()`.
+2. Pass it via `external_runtimes={"my_runtime": MyRuntime(...)}` when constructing `Supervisor`.
+3. Add `"my_runtime"` to `ordered_candidates` in the desired `config/profiles/<role>.yaml` files.
+4. Keep `adk_native` as fallback unless `always_fallback_to_adk_native` is explicitly changed.
+
+---
+
+## 5. Customizing Cypher Retrieval Templates & Memory Governance
+
+- **Closed Cypher Templates (`ADR-011`):** Agents never issue free-form Cypher. New graph read patterns must be added as `QueryTemplateId` entries in `src/control_plane/retrieval/cypher_templates.py` with explicit parameterized filters:
+  - `n.org = $org` (strict tenant isolation),
+  - `n.scope_type IN $allowed_scopes`,
+  - `n.status IN $allowed_statuses`,
+  - `coalesce(n.binding_valid, true) = true` (Binding Gate protection).
+- **Memory Promotion Strictness (`src/control_plane/memory/policy.py`):** Tune `MemoryPolicy(deny_unvalidated_lessons=True, min_confidence=0.6)` if you require higher/lower confidence thresholds before QA-unconfirmed `MemoryCandidate`s are retained as `CANDIDATE` vs `CORROBORATED` / `VALIDATED`.

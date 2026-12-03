@@ -22,4 +22,6 @@ docker compose up -d --wait
 - [Normative Master Spec (v1.2 Reconciled)](docs/specs/MASTER_SPEC_v1.2.md)
 - [Architecture Overview](docs/architecture.md)
 - [Architectural Decisions (ADR-001–ADR-018)](docs/architectural_decisions.md)
-- [Deployment Guide](docs/deployment.md)
+- [Customization & Extension Guide](docs/customization_and_extensions.md)
+- [Knowledge Governance, Versioning & Federation Guide](docs/knowledge_governance_and_federation.md)
+- [Daily Usage, Deployment & Operations Guide](docs/deployment.md)
