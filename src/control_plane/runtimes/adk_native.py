@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -43,6 +44,72 @@ from control_plane.runtimes.contracts import (
 from control_plane.runtimes.session_metadata import RuntimeSessionRegistry, SessionRecord
 from control_plane.tools.contracts import ToolExecutionContext, ToolResult
 from control_plane.tools.registry import ToolRegistry
+
+_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```$", re.DOTALL | re.IGNORECASE)
+
+_VERDICT_ALIASES: dict[str, Verdict] = {
+    "APPROVE": Verdict.APPROVE,
+    "APPROVED": Verdict.APPROVE,
+    "PASS": Verdict.PASS,
+    "PASSED": Verdict.PASS,
+    "FAIL": Verdict.FAIL,
+    "FAILED": Verdict.FAIL,
+    "CHANGES_REQUESTED": Verdict.CHANGES_REQUESTED,
+    "REJECT": Verdict.CHANGES_REQUESTED,
+    "REJECTED": Verdict.CHANGES_REQUESTED,
+    "PENDING": Verdict.PENDING,
+}
+
+
+def _strip_json_fences(text: str) -> str:
+    stripped = text.strip()
+    match = _JSON_FENCE_RE.match(stripped)
+    if match:
+        return match.group(1).strip()
+    return stripped
+
+
+def _parse_verdict(raw: Any) -> Verdict | None:
+    if raw is None:
+        return None
+    normalized = str(raw).strip().upper()
+    return _VERDICT_ALIASES.get(normalized)
+
+
+def _build_role_instruction(
+    profile: AgentProfileName,
+    context_pack: ContextPack,
+    test_target: str,
+) -> str:
+    base = (
+        f"You are executing profile {profile.value} for task {context_pack.task_id}. "
+        f"Objective: {context_pack.objective}. "
+        f"Use only the provided workspace tools (unit test target: {test_target!r}). "
+    )
+    if profile == AgentProfileName.REVIEWER:
+        return (
+            base
+            + "You MUST run git_status and git_diff (and read changed files if helpful) before deciding. "
+            + 'Respond ONLY with valid JSON (no prose outside JSON): '
+            + '{"summary": "<concise review>", "verdict": "APPROVE" | "CHANGES_REQUESTED", '
+            + '"findings": [{"severity": "blocker|error|warning", "summary": "...", "file_path": "..."}]}.'
+        )
+    if profile == AgentProfileName.QA:
+        return (
+            base
+            + f'You MUST run run_static_analysis and run_unit_tests(target="{test_target}") before deciding. '
+            + "Respond ONLY with valid JSON (no prose outside JSON): "
+            + '{"summary": "<concise QA summary>", "verdict": "PASS" | "FAIL", '
+            + '"findings": [{"severity": "error|warning", "summary": "...", "file_path": "..."}]}.'
+        )
+    if profile == AgentProfileName.DEVELOPER:
+        return (
+            base
+            + f'Implement changes in the workspace, run run_build and run_unit_tests(target="{test_target}"), '
+            + "and run git_commit on the task branch. "
+            + 'Respond ONLY with valid JSON: {"summary": "<concise implementation summary>"}.'
+        )
+    return base + 'Respond ONLY with valid JSON: {"summary": "<concise summary>"}.'
 
 
 class DeterministicADKLlm(BaseLlm):
@@ -111,10 +178,11 @@ class ADKNativeRuntime:
         *,
         llm_mode: str | None = None,
         session_registry: RuntimeSessionRegistry | None = None,
+        session_service: InMemorySessionService | None = None,
     ) -> None:
         self._registry = tool_registry
         self._llm_mode = llm_mode or os.getenv("CONTROL_PLANE_LLM_MODE", "deterministic")
-        self._session_service = InMemorySessionService()
+        self._session_service = session_service or InMemorySessionService()
         self._sessions = session_registry or RuntimeSessionRegistry()
         self._cancelled: set[str] = set()
         self.invocation_history: list[dict[str, Any]] = []
@@ -122,6 +190,10 @@ class ADKNativeRuntime:
     @property
     def session_registry(self) -> RuntimeSessionRegistry:
         return self._sessions
+
+    @property
+    def session_service(self) -> InMemorySessionService:
+        return self._session_service
 
     def runtime_id(self) -> str:
         return "adk_native"
@@ -252,8 +324,10 @@ class ADKNativeRuntime:
 
         adk_tools = self._build_adk_tools(profile, _exec_tool)
         scripted_calls, final_payload = self._plan_deterministic_actions(profile, context_pack)
+        test_target = str(context_pack.extra.get("test_target") or "tests")
+        is_live_llm = self._llm_mode == "gemini" and bool(os.getenv("GEMINI_API_KEY"))
 
-        if self._llm_mode == "gemini" and os.getenv("GEMINI_API_KEY"):
+        if is_live_llm:
             profile_cfg = load_profile_config(profile)
             model: str | BaseLlm = (
                 os.getenv("CONTROL_PLANE_LLM_MODEL")
@@ -270,10 +344,7 @@ class ADKNativeRuntime:
             name=f"cp_{profile.value}_agent",
             description=f"Control Plane {profile.value} runtime agent",
             model=model,
-            instruction=(
-                f"You are executing profile {profile.value} for task {context_pack.task_id}. "
-                f"Objective: {context_pack.objective}. Use only the provided workspace tools."
-            ),
+            instruction=_build_role_instruction(profile, context_pack, test_target),
             tools=adk_tools,
         )
         runner = Runner(
@@ -357,6 +428,7 @@ class ADKNativeRuntime:
             final_text=final_text,
             tokens_used=tokens_used,
             duration_ms=duration_ms,
+            is_live_llm=is_live_llm,
         )
 
     def _build_adk_tools(
@@ -467,20 +539,21 @@ class ADKNativeRuntime:
         profile: AgentProfileName,
         context_pack: ContextPack,
     ) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, Any]]:
+        test_target = str(context_pack.extra.get("test_target") or "tests")
         if profile == AgentProfileName.DEVELOPER:
             calls: list[tuple[str, dict[str, Any]]] = [("list_files", {"subdir": "."})]
             planned_edits: dict[str, str] = dict(context_pack.extra.get("planned_edits", {}))
             for rel_path, content in planned_edits.items():
                 calls.append(("code_write", {"path": rel_path, "content": content}))
             calls.append(("run_build", {}))
-            calls.append(("run_unit_tests", {"target": "tests"}))
+            calls.append(("run_unit_tests", {"target": test_target}))
             calls.append(("git_commit", {"message": f"feat({context_pack.task_id}): {context_pack.objective[:60]}"}))
             return calls, {"summary": "Developer implementation and unit tests completed"}
 
         if profile == AgentProfileName.QA:
             calls = [
                 ("run_static_analysis", {}),
-                ("run_unit_tests", {"target": "tests"}),
+                ("run_unit_tests", {"target": test_target}),
             ]
             qa_payload: dict[str, Any] = {"summary": "QA independent validation completed"}
             if context_pack.extra.get("force_verdict"):
@@ -544,6 +617,7 @@ class ADKNativeRuntime:
         final_text: str,
         tokens_used: int,
         duration_ms: int,
+        is_live_llm: bool = False,
     ) -> AgentResult:
         changed_files: list[str] = []
         commits: list[str] = []
@@ -653,9 +727,10 @@ class ADKNativeRuntime:
                 )
 
         parsed_payload: dict[str, Any] = {}
-        summary = final_text
+        cleaned_text = _strip_json_fences(final_text)
+        summary = cleaned_text or final_text
         try:
-            parsed = json.loads(final_text)
+            parsed = json.loads(cleaned_text)
             if isinstance(parsed, dict):
                 parsed_payload = parsed
                 if "summary" in parsed:
@@ -665,7 +740,18 @@ class ADKNativeRuntime:
 
         if profile == AgentProfileName.QA:
             if "verdict" in parsed_payload:
-                verdict = Verdict(str(parsed_payload["verdict"]).upper())
+                parsed_qa_verdict = _parse_verdict(parsed_payload["verdict"])
+                if parsed_qa_verdict is None:
+                    verdict = Verdict.FAIL
+                    findings.append(
+                        FindingItem(
+                            finding_id=f"find-{ULID()}",
+                            severity="error",
+                            summary=f"Unrecognized QA verdict: {parsed_payload['verdict']!r}",
+                        )
+                    )
+                elif verdict != Verdict.FAIL:
+                    verdict = parsed_qa_verdict
                 for raw_f in parsed_payload.get("findings", []):
                     if isinstance(raw_f, dict):
                         findings.append(
@@ -676,6 +762,24 @@ class ADKNativeRuntime:
                                 file_path=raw_f.get("file_path"),
                             )
                         )
+            elif is_live_llm:
+                verdict = Verdict.FAIL
+                findings.append(
+                    FindingItem(
+                        finding_id=f"find-{ULID()}",
+                        severity="error",
+                        summary="Live LLM QA omitted structured verdict or returned invalid JSON",
+                    )
+                )
+            if is_live_llm and not qa_checks and verdict == Verdict.PASS:
+                verdict = Verdict.FAIL
+                findings.append(
+                    FindingItem(
+                        finding_id=f"find-{ULID()}",
+                        severity="error",
+                        summary="Live LLM QA cannot PASS without executed check evidence",
+                    )
+                )
             if verdict == Verdict.PASS and artifact_refs:
                 ev_refs = [EvidenceRef.from_artifact(ref) for ref in artifact_refs[:2]]
                 commit_ref = commits[-1] if commits else (
@@ -731,7 +835,19 @@ class ADKNativeRuntime:
                     )
                 )
             elif "verdict" in parsed_payload:
-                verdict = Verdict(str(parsed_payload["verdict"]).upper())
+                parsed_rev_verdict = _parse_verdict(parsed_payload["verdict"])
+                if parsed_rev_verdict == Verdict.APPROVE:
+                    verdict = Verdict.APPROVE
+                else:
+                    verdict = Verdict.CHANGES_REQUESTED
+                    if parsed_rev_verdict is None:
+                        findings.append(
+                            FindingItem(
+                                finding_id=f"find-{ULID()}",
+                                severity="error",
+                                summary=f"Unrecognized Reviewer verdict: {parsed_payload['verdict']!r}",
+                            )
+                        )
                 for raw_f in parsed_payload.get("findings", []):
                     if isinstance(raw_f, dict):
                         findings.append(
@@ -742,6 +858,15 @@ class ADKNativeRuntime:
                                 file_path=raw_f.get("file_path"),
                             )
                         )
+            elif is_live_llm:
+                verdict = Verdict.CHANGES_REQUESTED
+                findings.append(
+                    FindingItem(
+                        finding_id=f"find-{ULID()}",
+                        severity="error",
+                        summary="Live LLM Reviewer omitted structured verdict or returned invalid JSON",
+                    )
+                )
             else:
                 verdict = Verdict.APPROVE
 

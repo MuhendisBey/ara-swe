@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from google.adk.sessions import InMemorySessionService
 from ulid import ULID
 
 from control_plane.agents.deployment import build_deployment_work_order
@@ -89,6 +90,7 @@ class Supervisor:
         extra_tool_providers: list[ToolProvider] | None = None,
         neo4j_policies: list[Neo4jPolicyRule] | None = None,
         session_registry: RuntimeSessionRegistry | None = None,
+        adk_session_service: InMemorySessionService | None = None,
     ) -> None:
         self._pg = pg_store
         self._neo4j = neo4j_provider
@@ -98,6 +100,7 @@ class Supervisor:
         self._extra_tool_providers = list(extra_tool_providers or [])
         self._neo4j_policies = list(neo4j_policies or [])
         self._session_registry = session_registry or RuntimeSessionRegistry()
+        self._adk_session_service = adk_session_service or InMemorySessionService()
         self._topology_sync = TopologySyncWorker(neo4j_provider)
         self._ingestion_worker = KnowledgeIngestionWorker(pg_store, neo4j_provider)
         self._composer = ContextComposer()
@@ -131,6 +134,10 @@ class Supervisor:
     def session_registry(self) -> RuntimeSessionRegistry:
         return self._session_registry
 
+    @property
+    def adk_session_service(self) -> InMemorySessionService:
+        return self._adk_session_service
+
     def _build_runtime_infra(
         self,
         *,
@@ -162,7 +169,11 @@ class Supervisor:
                 ext_rt._sessions = self._session_registry
 
         runtimes: dict[str, WorkerRuntime] = {
-            "adk_native": ADKNativeRuntime(registry, session_registry=self._session_registry),
+            "adk_native": ADKNativeRuntime(
+                registry,
+                session_registry=self._session_registry,
+                session_service=self._adk_session_service,
+            ),
             **self._external_runtimes,
         }
         router = RuntimeRouter(
@@ -280,12 +291,15 @@ class Supervisor:
                         )
                     )
                 )
+                dev_extra: dict[str, Any] = {"planned_edits": current_edits}
+                if "test_target" in request.metadata:
+                    dev_extra["test_target"] = request.metadata["test_target"]
                 dev_pack = self._composer.compose(
                     task_state=state,
                     target_profile=AgentProfileName.DEVELOPER,
                     retrieval_response=dev_retrieval,
                     profile_config=dev_profile_cfg,
-                    extra={"planned_edits": current_edits},
+                    extra=dev_extra,
                 )
                 dev_msg_type = MessageType.FIX_RESPONSE if cycle_idx > 0 else MessageType.WORK_ORDER
                 dev_msg = build_developer_work_order(
@@ -345,16 +359,19 @@ class Supervisor:
                     fallback_route = recovery_router.select_runtime(
                         dev_profile_cfg, neo4j_policies=self._neo4j_policies
                     )
+                    recovery_extra: dict[str, Any] = {
+                        "planned_edits": current_edits,
+                        "source_runtime_id": failed_rt_id,
+                    }
+                    if "test_target" in request.metadata:
+                        recovery_extra["test_target"] = request.metadata["test_target"]
                     recovery_pack = self._composer.compose(
                         task_state=state,
                         target_profile=AgentProfileName.DEVELOPER,
                         retrieval_response=dev_retrieval,
                         profile_config=dev_profile_cfg,
                         checkpoint=ckpt,
-                        extra={
-                            "planned_edits": current_edits,
-                            "source_runtime_id": failed_rt_id,
-                        },
+                        extra=recovery_extra,
                     )
                     dev_rt = recovery_runtimes[fallback_route.selected_runtime_id]
                     dev_result = await dev_rt.resume(ckpt, recovery_pack, dev_msg.budget)
@@ -437,6 +454,8 @@ class Supervisor:
                     )
                 )
                 qa_extra: dict[str, Any] = {}
+                if "test_target" in request.metadata:
+                    qa_extra["test_target"] = request.metadata["test_target"]
                 if qa_queue:
                     qa_extra.update(qa_queue[min(cycle_idx, len(qa_queue) - 1)])
                 qa_pack = self._composer.compose(
@@ -470,7 +489,9 @@ class Supervisor:
                         target_state=WorkflowState.QA_FAILED,
                         event_type="QA_FAILED",
                         payload={"findings": [f.summary for f in qa_result.findings]},
-                        mutate=lambda s, qres=qa_result: self._apply_qa_result(s, qres),
+                        mutate=lambda s, qres=qa_result: self._apply_qa_result(
+                            s, qres, increment_fail_counter=True
+                        ),
                         extra_outbox=qa_outbox,
                         checkpoint_next_profile=AgentProfileName.DEVELOPER,
                     )
@@ -485,12 +506,11 @@ class Supervisor:
                             message_type=MessageType.FIX_REQUEST,
                             objective=f"Fix QA regression: {'; '.join(f.summary for f in qa_result.findings)}",
                             artifact_refs=list(qa_result.artifact_refs),
-                            requested_action="fix_qa_regression",
+                            requested_action="address_qa_regression",
                             payload={"findings": [f.model_dump(mode="json") for f in qa_result.findings]},
                         )
                     )
-                    qa_attempts = state.execution.attempt_counters.get("qa_fail", 0) + 1
-                    state.execution.attempt_counters["qa_fail"] = qa_attempts
+                    qa_attempts = state.execution.attempt_counters.get("qa_fail", 1)
                     if cycle_idx + 1 >= max_dev_attempts or (
                         iteration_edits is None and planned_edits is not None and len(edits_queue) == 1
                     ):
@@ -548,6 +568,8 @@ class Supervisor:
                     )
                 )
                 rev_extra: dict[str, Any] = {}
+                if "test_target" in request.metadata:
+                    rev_extra["test_target"] = request.metadata["test_target"]
                 if review_queue:
                     forced = review_queue[min(state.review.iteration, len(review_queue) - 1)]
                     rev_extra.update(forced)
@@ -1080,16 +1102,19 @@ class Supervisor:
         }:
             dev_cfg = load_profile_config(AgentProfileName.DEVELOPER)
             dev_route = router.select_runtime(dev_cfg, neo4j_policies=self._neo4j_policies)
+            dev_extra_res: dict[str, Any] = {
+                "planned_edits": planned_edits or {},
+                "resume_session_id": prev_session_id,
+                "source_runtime_id": prev_runtime_id,
+            }
+            if "test_target" in state.request.metadata:
+                dev_extra_res["test_target"] = state.request.metadata["test_target"]
             dev_pack = self._composer.compose(
                 task_state=state,
                 target_profile=AgentProfileName.DEVELOPER,
                 profile_config=dev_cfg,
                 checkpoint=checkpoint,
-                extra={
-                    "planned_edits": planned_edits or {},
-                    "resume_session_id": prev_session_id,
-                    "source_runtime_id": prev_runtime_id,
-                },
+                extra=dev_extra_res,
             )
             dev_budget = InvocationBudget(
                 max_tokens=dev_cfg.context_token_budget,
@@ -1124,15 +1149,18 @@ class Supervisor:
                         s, qa_route.selected_runtime_id, RuntimeInvocationStatus.ACTIVE
                     ),
                 )
+            qa_extra_res: dict[str, Any] = {
+                "resume_session_id": prev_session_id if checkpoint.next_profile == AgentProfileName.QA else None,
+                "source_runtime_id": prev_runtime_id if checkpoint.next_profile == AgentProfileName.QA else None,
+            }
+            if "test_target" in state.request.metadata:
+                qa_extra_res["test_target"] = state.request.metadata["test_target"]
             qa_pack = self._composer.compose(
                 task_state=state,
                 target_profile=AgentProfileName.QA,
                 profile_config=qa_cfg,
                 checkpoint=checkpoint,
-                extra={
-                    "resume_session_id": prev_session_id if checkpoint.next_profile == AgentProfileName.QA else None,
-                    "source_runtime_id": prev_runtime_id if checkpoint.next_profile == AgentProfileName.QA else None,
-                },
+                extra=qa_extra_res,
             )
             qa_msg = build_qa_work_order(state, causation_id=state.audit.events[-1].event_id)
             qa_res = await runtimes[qa_route.selected_runtime_id].resume(
@@ -1159,15 +1187,18 @@ class Supervisor:
             checkpoint = self._pg.get_latest_checkpoint(task_id) or checkpoint
             rev_cfg = load_profile_config(AgentProfileName.REVIEWER)
             rev_route = router.select_runtime(rev_cfg, neo4j_policies=self._neo4j_policies)
+            rev_extra_res: dict[str, Any] = {
+                "resume_session_id": prev_session_id if checkpoint.next_profile == AgentProfileName.REVIEWER else None,
+                "source_runtime_id": prev_runtime_id if checkpoint.next_profile == AgentProfileName.REVIEWER else None,
+            }
+            if "test_target" in state.request.metadata:
+                rev_extra_res["test_target"] = state.request.metadata["test_target"]
             rev_pack = self._composer.compose(
                 task_state=state,
                 target_profile=AgentProfileName.REVIEWER,
                 profile_config=rev_cfg,
                 checkpoint=checkpoint,
-                extra={
-                    "resume_session_id": prev_session_id if checkpoint.next_profile == AgentProfileName.REVIEWER else None,
-                    "source_runtime_id": prev_runtime_id if checkpoint.next_profile == AgentProfileName.REVIEWER else None,
-                },
+                extra=rev_extra_res,
             )
             rev_msg = build_reviewer_work_order(state, causation_id=state.audit.events[-1].event_id)
             rev_res = await runtimes[rev_route.selected_runtime_id].resume(
@@ -1387,10 +1418,19 @@ class Supervisor:
         state.runtime_invocation.status = RuntimeInvocationStatus.COMPLETED
 
     @staticmethod
-    def _apply_qa_result(state: TaskState, result: Any) -> None:
+    def _apply_qa_result(
+        state: TaskState,
+        result: Any,
+        *,
+        increment_fail_counter: bool = False,
+    ) -> None:
         state.qa.checks = list(result.qa_checks)
         state.qa.findings = list(result.findings)
         state.qa.verdict = result.verdict
+        if increment_fail_counter:
+            state.execution.attempt_counters["qa_fail"] = (
+                state.execution.attempt_counters.get("qa_fail", 0) + 1
+            )
         state.artifacts.refs = merge_refs(state.artifacts.refs, result.artifact_refs)
         state.runtime_invocation.runtime_session_id = result.runtime_session_id
         state.runtime_invocation.status = RuntimeInvocationStatus.COMPLETED

@@ -244,6 +244,7 @@ class ProgrammaticAdapterBase:
                 runtime_id=self._rt_id,
             )
 
+        test_target = str(context_pack.extra.get("test_target") or "tests")
         if profile == AgentProfileName.DEVELOPER and self._registry is not None:
             for rel_path, content in dict(context_pack.extra.get("planned_edits", {})).items():
                 seq += 1
@@ -253,7 +254,7 @@ class ProgrammaticAdapterBase:
                     if rel_path.startswith("tests/") or "test_" in rel_path:
                         dev_tests.append(rel_path)
             seq += 1
-            test_tr = _exec("run_unit_tests", {"target": "tests"}, seq)
+            test_tr = _exec("run_unit_tests", {"target": test_target}, seq)
             verdict = Verdict.PASS if (test_tr and test_tr.status == "ok") else Verdict.FAIL
             if verdict == Verdict.PASS:
                 seq += 1
@@ -268,7 +269,7 @@ class ProgrammaticAdapterBase:
             seq += 1
             sa = _exec("run_static_analysis", {}, seq)
             seq += 1
-            ut = _exec("run_unit_tests", {"target": "tests"}, seq)
+            ut = _exec("run_unit_tests", {"target": test_target}, seq)
             sa_ok = bool(sa and sa.structured.get("passed", sa.status == "ok"))
             ut_ok = bool(ut and ut.structured.get("passed", ut.status == "ok"))
             qa_checks = [

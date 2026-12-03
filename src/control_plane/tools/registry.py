@@ -17,6 +17,8 @@ from control_plane.tools.contracts import (
 )
 from control_plane.tools.policy import Neo4jPolicyRule, ToolPolicyEngine
 
+_LARGE_PAYLOAD_KEYS = {"diff", "stdout", "stderr", "content", "output", "raw_output"}
+
 
 class RegisteredTool(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -147,11 +149,19 @@ class ToolRegistry:
             content_type="application/json",
             summary=f"Offloaded large output from {result.tool} ({len(serialized)} bytes)",
         )
+        preserved: dict[str, Any] = {}
+        for k, v in result.structured.items():
+            if k in _LARGE_PAYLOAD_KEYS:
+                continue
+            if v is None or isinstance(v, (bool, int, float)) or (isinstance(v, str) and len(v) <= 256):
+                preserved[k] = v
+
         refs = [*result.artifact_refs, ref]
         return result.model_copy(
             update={
                 "artifact_refs": refs,
                 "structured": {
+                    **preserved,
                     "offloaded": True,
                     "artifact_id": ref.artifact_id,
                     "uri": ref.uri,

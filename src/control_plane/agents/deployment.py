@@ -1,4 +1,4 @@
-"""Deployment role contract placeholder (full deploy/verify implemented in Increment I5)."""
+"""Deployment role work-order builder contract."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Production Verifier role contract placeholder (full verification implemented in Increment I5)."""
+"""Production Verifier role work-order builder contract."""
 
 from __future__ import annotations
 

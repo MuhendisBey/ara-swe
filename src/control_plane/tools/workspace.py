@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import threading
@@ -183,14 +184,37 @@ class LocalBranchWorkspace:
         base = self._root if subdir in {"", "."} else self.resolve_path(subdir)
         if not base.is_dir():
             return []
+        ignored_dirs = {
+            ".git",
+            ".venv",
+            "venv",
+            "node_modules",
+            "__pycache__",
+            ".pytest_cache",
+            ".ruff_cache",
+            ".mypy_cache",
+        }
         files: list[str] = []
         for path in sorted(base.rglob("*")):
             if path.is_file():
                 rel = path.relative_to(self._root)
-                if ".git" in rel.parts or "__pycache__" in rel.parts or ".pytest_cache" in rel.parts:
+                if any(part in ignored_dirs for part in rel.parts):
                     continue
                 files.append(rel.as_posix())
         return files
+
+    def _subprocess_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        extra_paths: list[str] = []
+        src_dir = self._root / "src"
+        if src_dir.is_dir():
+            extra_paths.append(str(src_dir))
+        extra_paths.append(str(self._root))
+        existing = env.get("PYTHONPATH", "")
+        if existing:
+            extra_paths.append(existing)
+        env["PYTHONPATH"] = os.pathsep.join(extra_paths)
+        return env
 
     def validate_command(self, command: str) -> None:
         for regex in self._forbidden_regexes:
@@ -214,6 +238,7 @@ class LocalBranchWorkspace:
         proc = subprocess.run(
             command,
             cwd=self._root,
+            env=self._subprocess_env(),
             shell=True,
             capture_output=True,
             text=True,
@@ -239,6 +264,7 @@ class LocalBranchWorkspace:
         proc = subprocess.run(
             argv,
             cwd=self._root,
+            env=self._subprocess_env(),
             shell=False,
             capture_output=True,
             text=True,
