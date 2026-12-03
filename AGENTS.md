@@ -1,6 +1,6 @@
 # control-plane — Engineering & Continuity Guide (`v0.1.0`)
 
-**Status:** Increments `I0`–`I7` implemented and verified against live PostgreSQL, Neo4j, and MinIO (`S1–S15`, `A1–A11`, `M1–M12`, `V1–V6`).
+**Status:** Increments `I0`–`I8` implemented and verified against live PostgreSQL, Neo4j, and MinIO (`S1–S15`, `A1–A11`, `M1–M12`, `V1–V6`, plus real-repository `I8` vertical slice).
 
 ## Non-Negotiable Guardrails
 - **Secret Hygiene:** Zero real secrets, realistic token prefixes, RFC 1918 LAN IPs, or personal workstation paths in tracked files.
@@ -15,9 +15,10 @@
 ```bash
 docker compose up -d --wait
 .venv/bin/pytest -v
-.venv/bin/ruff check src tests
+.venv/bin/ruff check src tests scripts
+.venv/bin/python scripts/run_i8_vertical_slice.py
 .venv/bin/python -c "from control_plane.agent import root_agent; print(root_agent.name)"
 ```
 
 ## Pending Backlog
-- `I8`: Scoped vertical slice on a real local Git repository via `LocalBranchWorkspace`.
+- Optional live LLM validation (`CONTROL_PLANE_LLM_MODE=gemini` with `GEMINI_API_KEY`) on an isolated external target repository.
