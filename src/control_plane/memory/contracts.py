@@ -41,6 +41,12 @@ class MemoryType(StrEnum):
     FAILURE = "Failure"
 
 
+class AutomationLevel(StrEnum):
+    SKILL_PROCEDURE = "skill_procedure"
+    DETERMINISTIC_SCRIPT = "deterministic_script"
+    CI_ENFORCED = "ci_enforced"
+
+
 class MemoryProvenance(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -103,6 +109,7 @@ class MemoryEntry(BaseModel):
     shareability: Shareability = Shareability.LOCAL_ONLY
     classification: Classification = Classification.INTERNAL
     ontology_version: str = ONTOLOGY_VERSION_V1
+    automation_level: AutomationLevel | None = None
     conflict_status: ConflictStatus = ConflictStatus.CONSISTENT
     supersedes: str | None = None
     superseded_by: str | None = None
@@ -110,6 +117,7 @@ class MemoryEntry(BaseModel):
     applies_to_urns: list[str] = Field(default_factory=list)
     abstract_contract: AbstractContract | None = None
     local_binding_manifest: LocalBindingManifest | None = None
+    automation_level: AutomationLevel | None = None
     binding_valid: bool = True
     embedding_model: str | None = None
     embedding_version: str | None = None
@@ -141,6 +149,7 @@ class MemoryCandidate(BaseModel):
     applies_to_urns: list[str] = Field(default_factory=list)
     abstract_contract: AbstractContract | None = None
     local_binding_manifest: LocalBindingManifest | None = None
+    automation_level: AutomationLevel | None = None
 
 
 class MemoryQuery(BaseModel):

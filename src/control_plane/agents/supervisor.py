@@ -929,6 +929,7 @@ class Supervisor:
         )
         record_agent_telemetry(self._pg, tid, dep_result)
 
+        deploy_artifacts = list(dep_result.artifact_refs)
         if dep_result.verdict == Verdict.PENDING:
             # S9: Ambiguous deployment status -> mark UNKNOWN & verify target version before retry
             state = self._transition(
@@ -936,7 +937,9 @@ class Supervisor:
                 target_state=WorkflowState.DEPLOYING,
                 event_type="DEPLOYMENT_STATUS_UNKNOWN",
                 payload={"version": artifact_version, "environment": environment},
-                mutate=lambda s: setattr(s.deployment, "result", DeploymentResultStatus.UNKNOWN),
+                mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
+                    s, DeploymentResultStatus.UNKNOWN, da
+                ),
                 checkpoint_next_profile=AgentProfileName.DEPLOYMENT,
             )
             verify_pack = self._composer.compose(
@@ -950,6 +953,7 @@ class Supervisor:
                 verify_pack,
                 dep_msg.budget,
             )
+            deploy_artifacts.extend(verify_res.artifact_refs)
             detected_version = next(
                 (c.summary for c in verify_res.qa_checks if c.check_name == "verify_target_version"),
                 "",
@@ -967,13 +971,16 @@ class Supervisor:
                     retry_pack,
                     dep_msg.budget,
                 )
+                deploy_artifacts.extend(dep_result.artifact_refs)
                 if dep_result.verdict != Verdict.PASS:
                     state = self._transition(
                         state,
                         target_state=WorkflowState.FAILED,
                         event_type="DEPLOYMENT_FAILED",
                         payload={"version": artifact_version, "environment": environment},
-                        mutate=lambda s: setattr(s.deployment, "result", DeploymentResultStatus.FAILED),
+                        mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
+                            s, DeploymentResultStatus.FAILED, da
+                        ),
                         outbox_topic="task.transitioned",
                     )
                     self._ingestion_worker.process_pending_batch()
@@ -984,7 +991,9 @@ class Supervisor:
                 target_state=WorkflowState.FAILED,
                 event_type="DEPLOYMENT_FAILED",
                 payload={"version": artifact_version, "environment": environment},
-                mutate=lambda s: setattr(s.deployment, "result", DeploymentResultStatus.FAILED),
+                mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
+                    s, DeploymentResultStatus.FAILED, da
+                ),
                 outbox_topic="task.transitioned",
             )
             self._ingestion_worker.process_pending_batch()
@@ -995,7 +1004,9 @@ class Supervisor:
             target_state=WorkflowState.DEPLOYED,
             event_type="TASK_DEPLOYED",
             payload={"version": artifact_version, "environment": environment},
-            mutate=lambda s: setattr(s.deployment, "result", DeploymentResultStatus.SUCCEEDED),
+            mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
+                s, DeploymentResultStatus.SUCCEEDED, da
+            ),
             checkpoint_next_profile=AgentProfileName.PRODUCTION_VERIFIER,
         )
 
@@ -1304,6 +1315,16 @@ class Supervisor:
         state.runtime_invocation.status = RuntimeInvocationStatus.ACTIVE
         state.deployment.artifact_version = artifact_version
         state.deployment.environment = environment
+
+    @staticmethod
+    def _apply_deploy_outcome(
+        state: TaskState,
+        status: DeploymentResultStatus,
+        artifact_refs: list[Any],
+    ) -> None:
+        state.deployment.result = status
+        if artifact_refs:
+            state.artifacts.refs = merge_refs(state.artifacts.refs, artifact_refs)
 
     @staticmethod
     def _apply_verification_result(state: TaskState, result: Any) -> None:

@@ -159,3 +159,11 @@ To connect a new programmatic runtime:
   - Set `RepositoryRef(toolchain="typescript" | "tizen" | "python", ...)` to override auto-detection, or register a custom `ToolchainAdapter` implementation in `ToolchainRegistry`.
 - **Topology Extractors (`src/control_plane/memory/extractors/`):** `TopologySyncWorker` runs all matching `TopologyExtractor` plugins in `TopologyExtractorRegistry` (`PythonTopologyExtractor` and `TypeScriptTopologyExtractor`, covering `.ts`/`.tsx`, `tsconfig.json` path aliases, `*.test.ts`/`*.spec.ts`, and Tizen `config.xml`).
 - **Greenfield Repositories:** `RepositoryRef.bootstrap_if_empty` defaults to `True`, allowing `LocalBranchWorkspace` to initialize an empty directory (or unborn Git repo) on `base_branch` with an anchor commit before isolating edits on `agent/task-<task_id>`. Directories containing nested `.git` child repositories (umbrella workspaces) are strictly rejected.
+
+---
+
+## 7. Universal MCP Bridge, Declarative Deployments & Living Skills (`ADR-020`)
+
+- **MCP Servers (`config/mcp_servers.yaml`, `src/control_plane/tools/providers/mcp_bridge.py`):** Declare `stdio` or `http` MCP servers declaratively. Enabled servers are wrapped by `McpToolProvider` and automatically subject to `ToolRegistry` YAML Hard Ceiling denials, `idempotency_key` checks, and `>4KB` MinIO offloading.
+- **Declarative Niche CLIs (`<workspace>/deploy/targets.yaml`, `src/control_plane/tools/providers/declarative_deploy.py`):** Define per-environment `deploy`, `verify_version`, and `rollback` commands strictly as `argv` arrays (`shell=False`) using `${VAR}` placeholders resolved from a validated `LocalBindingManifest`. Unresolved placeholders raise `BindingValidationError`; timeouts or ambiguous exit codes return `DeploymentResultStatus.UNKNOWN` so `Supervisor` triggers `verify_target_version` before retrying.
+- **Living Neo4j Skills (`config/skills/*.yaml`, `src/control_plane/memory/skill_registry.py`):** Register reusable engineering/deploy workflows as versioned `Procedure` nodes (`MemoryType.PROCEDURE`) gated by `LocalBindingManifest` (`PARAMETER`, `TOOL_CAPABILITY`, `NEO4J_ENTITY`), attach execution `Lesson`s via `APPLIES_TO`, and track automation promotion (`skill_procedure -> deterministic_script -> ci_enforced`).

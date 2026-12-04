@@ -1,6 +1,6 @@
-# Architectural Decision Records (`ADR-001`–`ADR-019`)
+# Architectural Decision Records (`ADR-001`–`ADR-020`)
 
-All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`) plus V1.1 `ADR-019`.
+All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`) plus V1.1 `ADR-019` and `ADR-020`.
 
 ## ADR-001 (D01): Google ADK as Control-Plane Framework
 - **Context:** The Control Plane needs deterministic multi-agent orchestration, typed tool interfaces, and session/runner abstractions.
@@ -63,3 +63,7 @@ All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`) plus
 ## ADR-019: Polyglot `ToolchainAdapter` & `TopologyExtractor` Ports + Greenfield Bootstrap (V1.1)
 - **Context:** Supporting multi-language repositories (e.g., TypeScript/Tizen Web alongside Python) and empty greenfield directories should not leak language assumptions into `Supervisor`, `ShellBuildTestToolProvider`, or `TopologySyncWorker`.
 - **Decision:** Introduce `ToolchainAdapter` / `ToolchainRegistry` (`src/control_plane/tools/toolchains/`) and `TopologyExtractor` / `TopologyExtractorRegistry` (`src/control_plane/memory/extractors/`), shipping Python and TypeScript/Tizen Web adapters in V1.1 while deferring `Rust`, `C`, `C++`, `Bash`, and `Perl` (+ universal `TreeSitterTopologyExtractor`). Add `bootstrap_if_empty` and `toolchain` options on `RepositoryRef` and `LocalBranchWorkspace` with umbrella-repo protection.
+
+## ADR-020: Universal MCP Bridge, Declarative Deploy Contract & Living Neo4j Skill/Procedure Lifecycle (V1.1)
+- **Context:** Supporting heterogeneous deployment targets (Samsung Tizen TV, Proxmox Docker LXC, Kubernetes, Raspberry Pi) by writing bespoke Python `ToolProvider` classes per target breaks runtime/domain decoupling and invites secret/IP leakage.
+- **Decision:** Separate external integrations into three generic layers: `McpToolProvider` (`config/mcp_servers.yaml`) for Agent-to-Tool MCP integrations, `DeclarativeDeployProvider` (`<workspace>/deploy/targets.yaml`, strictly `shell=False` `argv` with validated `${VAR}` parameter bindings), and Neo4j-backed `SkillRegistry` (`config/skills/*.yaml`) storing versioned `Procedure` nodes gated by `ADR-017` `LocalBindingManifest` and enriched by `APPLIES_TO` field `Lesson`/`Incident` nodes.

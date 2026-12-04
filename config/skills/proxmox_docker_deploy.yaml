@@ -1,0 +1,38 @@
+skill_id: proxmox-docker-deploy
+name: Proxmox LXC Push-GitOps Docker Compose Deployment
+version: "1.0.0"
+scope_type: L1_TEAM
+scope_id: homelab-infra
+automation_level: skill_procedure
+summary: Sync compose manifests and SOPS/age-encrypted environment secrets to a Proxmox Docker LXC host and verify health before marking COMPLETED.
+statement: >-
+  Deploy stateless container stacks to a Proxmox Docker LXC (${PROXMOX_HOST}) using independent ops
+  configuration: rsync compose/override files excluding .git and plaintext .env, stream SOPS-decrypted
+  secrets directly to the target host with umask 077, run docker compose up -d --build --remove-orphans,
+  and run uncached verify_target_version plus HTTP healthcheck before marking COMPLETED.
+ordered_steps:
+  - Sync compose manifests and non-secret configs to ${PROXMOX_HOST}:${DEPLOY_DIR} via rsync (exclude .git and .env).
+  - Stream decrypted secrets over SSH into remote .env using umask 077 (never store plaintext .env in public repo).
+  - Execute docker compose up -d --build --remove-orphans via parameterized argv or MCP bridge.
+  - Execute uncached verify_target_version and http_healthcheck against deployed endpoint.
+verification_checks:
+  - Target HTTP healthcheck returns 200 OK for deployed version.
+  - verify_target_version matches requested artifact_version; trigger rollback_release if mismatched.
+required_bindings:
+  - slot_name: deploy_capability
+    kind: TOOL_CAPABILITY
+    expected_capability: deployment
+    description: Healthy Deployment provider (DeclarativeDeployProvider or proxmox/docker MCP bridge).
+  - slot_name: PROXMOX_HOST
+    kind: PARAMETER
+    validation_pattern: '^[A-Za-z0-9._@-]+$'
+    description: Target Proxmox LXC SSH destination bound locally in ops config (never commit real LAN IP).
+  - slot_name: DEPLOY_DIR
+    kind: PARAMETER
+    validation_pattern: '^/[A-Za-z0-9._/-]+$'
+    description: Absolute target deployment directory on the remote Proxmox LXC host.
+tags:
+  - proxmox
+  - docker-compose
+  - gitops
+  - deployment

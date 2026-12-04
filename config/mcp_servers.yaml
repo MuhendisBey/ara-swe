@@ -1,0 +1,38 @@
+# Universal Agent-to-Tool MCP Server Configuration (ADR-009, ADR-020)
+# Disabled by default so local CI/unit suites require zero external MCP daemons.
+# Enable a server and ensure its binary/URL exists before running Supervisor in live mode.
+version: "1.0"
+servers:
+  - server_id: docker_engine
+    enabled: false
+    transport: stdio
+    command: ["npx", "-y", "@modelcontextprotocol/server-everything"]
+    default_capability: observability
+    default_mutating: false
+    tool_prefix: "docker_"
+    allowed_profiles: ["developer", "qa", "production_verifier", "deployment"]
+    timeout_seconds: 30
+
+  - server_id: playwright_mcp
+    enabled: false
+    transport: stdio
+    command: ["npx", "-y", "@playwright/mcp@latest", "--headless"]
+    default_capability: browser
+    default_mutating: false
+    allowed_profiles: ["qa", "production_verifier"]
+    timeout_seconds: 60
+
+  - server_id: proxmox_ssh_mcp
+    enabled: false
+    transport: http
+    # Example documentation endpoint (RFC 5737); replace via private ops env when enabling.
+    url: "http://192.0.2.10:8788/mcp"
+    default_capability: deployment
+    default_mutating: true
+    allowed_profiles: ["deployment", "production_verifier"]
+    timeout_seconds: 45
+    tool_overrides:
+      inspect_compose_status:
+        capability: observability
+        mutating: false
+        requires_idempotency_key: false

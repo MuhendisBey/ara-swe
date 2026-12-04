@@ -72,6 +72,10 @@ It is backed by a **Neo4j-first Engineering Knowledge Graph**, **PostgreSQL oper
 - **ADR-019 (Polyglot `ToolchainAdapter` & `TopologyExtractor` Ports + Greenfield Bootstrap — V1.1):**
   - Build/test/lint execution inside `ShellBuildTestToolProvider` and language indexing inside `TopologySyncWorker` are decoupled behind pluggable `ToolchainAdapter` (`tools/toolchains/`) and `TopologyExtractor` (`memory/extractors/`) ports, shipping Python and TypeScript/Tizen Web adapters in V1.1 while preserving identical `ToolResult`, MinIO artifact, and Ontology V1 URN contracts.
   - `LocalBranchWorkspace` supports optional greenfield repository bootstrap (`bootstrap_if_empty=True` on `RepositoryRef`), safely initializing `git init -b <base_branch>` with an empty anchor commit (and refusing nested-repo umbrella directories per workspace rules) before isolating edits on `agent/task-<task_id>`.
+- **ADR-020 (Universal MCP Bridge, Declarative Deploy Contract & Living Neo4j Skill/Procedure Lifecycle — V1.1):**
+  - **Hands (`McpToolProvider`):** Generic Agent-to-Tool MCP bridge (`tools/providers/mcp_bridge.py`, `config/mcp_servers.yaml`) registering discovered MCP server tools through `ToolRegistry` so YAML Hard Ceiling, duplicate-tool precedence, `idempotency_key`, and `>4KB` MinIO SHA-256 offloading apply uniformly without custom per-integration Python classes.
+  - **Niche CLI (`DeclarativeDeployProvider`):** Generic `Capability.DEPLOYMENT` provider (`tools/providers/declarative_deploy.py`) reading `<workspace>/deploy/targets.yaml`, strictly resolving `${VAR}` placeholders from validated `LocalBindingManifest` / parameter bindings, executing `shell=False` `argv` arrays through `LocalBranchWorkspace.validate_command`, and preserving `UNKNOWN -> verify_target_version` semantics (`S9`).
+  - **Brain (`SkillRegistry`):** Reusable deployment/engineering skills (`config/skills/*.yaml`) are ingested into Neo4j (`memory/skill_registry.py`) as versioned `Procedure` nodes (`MemoryType.PROCEDURE`) via `MemoryManager` + `ADR-017` Install-Time Binding Gate (`BindingSlotKind.PARAMETER`, `TOOL_CAPABILITY`, `NEO4J_ENTITY`), attaching observed `Lesson`/`Incident` entries via `APPLIES_TO` edges and tracking automation progression (`automation_level`: `skill_procedure | deterministic_script | ci_enforced`) across `SUPERSEDES` edges.
 
 ---
 
@@ -241,13 +245,14 @@ src/control_plane/
 │   ├── validity.py          # repo/branch/commit staleness detection
 │   ├── ingestion_worker.py  # idempotent PostgreSQL outbox -> Neo4j writer
 │   ├── topology_sync.py     # deterministic Git/manifest/extractor -> Neo4j topology indexer
+│   ├── skill_registry.py    # Neo4j-backed Living Skill/Procedure lifecycle & Binding Gate (ADR-020)
 │   ├── extractors/          # TopologyExtractor port, Python & TypeScript/Tizen extractors (ADR-019)
 │   └── providers/
 │       └── neo4j_graph.py   # authoritative V1 Neo4j graph + full-text + vector provider
 ├── retrieval/               # retrieval_api, entity_resolution, cypher_templates, overlay_simulator, reranker
 ├── context/                 # context_builder, compaction, portable_checkpoint
 ├── runtimes/                # contracts, router, capability_registry, session_metadata, adk_native, adapters/
-├── tools/                   # contracts, registry, policy, workspace, toolchains/, providers/
+├── tools/                   # contracts, registry, policy, workspace, toolchains/, providers/ (incl. mcp_bridge, declarative_deploy)
 ├── artifacts/               # object_store (MinIO/S3), manifest, checksums
 └── observability/           # structured events, metrics, audit log
 ```

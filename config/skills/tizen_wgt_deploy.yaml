@@ -1,0 +1,41 @@
+skill_id: tizen-wgt-deploy
+name: Samsung Tizen 6.5 Web Widget Build, Sign & Sideload
+version: "1.0.0"
+scope_type: L1_TEAM
+scope_id: tizen-tv-apps
+automation_level: skill_procedure
+summary: Package, DUID-sign, sideload, and verify Samsung Tizen 6.5 Web (.wgt) applications without polluting source control with real TV IPs or signing certs.
+statement: >-
+  For Samsung Tizen 6.5 TV apps (Chromium 85 WebEngine over file://), build classic IIFE bundles
+  targeting ES2019 without optional chaining (?.) or nullish coalescing (??) and strip type="module"
+  from script tags. Validate config.xml privileges and hwkey-event settings, sign with a DUID-bound
+  Samsung distributor certificate (${TIZEN_CERT_PROFILE} or apps2samsung-cli), sideload onto ${TV_IP},
+  and execute verify_target_version before reporting success.
+ordered_steps:
+  - Run TypeScript check and production Vite bundle (ES2019 IIFE + config.xml / icon.png copy).
+  - Verify config.xml contains valid widget id, content entrypoint, and required Tizen privileges.
+  - Package and sign .wgt with DUID-bound distributor certificate (${TIZEN_CERT_PROFILE} or apps2samsung-cli).
+  - Connect to Samsung TV target (${TV_IP}:26101) and install signed .wgt artifact.
+  - Run verify_target_version (uncached) and TV smoke check; trigger rollback_release on failure.
+verification_checks:
+  - Chromium 85 bundle audit passes (no module scripts over file://, no optional chaining leak).
+  - config.xml XML schema and widget id validate cleanly.
+  - verify_target_version confirms active installed widget version matches requested release.
+required_bindings:
+  - slot_name: deploy_capability
+    kind: TOOL_CAPABILITY
+    expected_capability: deployment
+    description: Healthy Deployment provider (DeclarativeDeployProvider or MCP bridge).
+  - slot_name: TV_IP
+    kind: PARAMETER
+    validation_pattern: '^[A-Za-z0-9._-]+$'
+    description: Target Samsung TV host/IP bound locally per workstation (never commit real LAN IP).
+  - slot_name: TIZEN_APP_ID
+    kind: PARAMETER
+    validation_pattern: '^[A-Za-z0-9._-]+$'
+    description: Tizen application widget/app identifier for install and version query checks.
+tags:
+  - tizen
+  - tv-browser
+  - wgt
+  - deployment

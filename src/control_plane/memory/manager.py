@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 from control_plane.domain.bindings import BindingSlotKind, LocalBindingManifest
@@ -90,6 +91,18 @@ class MemoryManager:
                     errors.append(
                         f"Slot {slot.slot_name!r} capability {cap!r} unavailable in healthy ToolProviders"
                     )
+            elif slot.kind == BindingSlotKind.PARAMETER:
+                val = concrete.parameter_value
+                if val is None or not val.strip():
+                    errors.append(f"Slot {slot.slot_name!r} missing non-empty parameter_value")
+                elif any(ch in val for ch in ("\n", "\r", "\x00")) or ("${" in val and "}" in val):
+                    errors.append(
+                        f"Slot {slot.slot_name!r} parameter_value contains unsafe control chars or unresolved placeholder"
+                    )
+                elif slot.validation_pattern and not re.fullmatch(slot.validation_pattern, val):
+                    errors.append(
+                        f"Slot {slot.slot_name!r} parameter_value {val!r} failed pattern {slot.validation_pattern!r}"
+                    )
 
         return LocalBindingManifest(
             manifest_id=manifest.manifest_id,
@@ -139,6 +152,7 @@ class MemoryManager:
             applies_to_urns=candidate.applies_to_urns,
             abstract_contract=candidate.abstract_contract,
             local_binding_manifest=candidate.local_binding_manifest,
+            automation_level=candidate.automation_level,
         )
 
         if not decision.accepted:

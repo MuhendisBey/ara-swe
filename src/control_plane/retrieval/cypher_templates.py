@@ -11,6 +11,7 @@ class QueryTemplateId(StrEnum):
     RESOLVE_TOPOLOGY_ENTITIES = "RESOLVE_TOPOLOGY_ENTITIES"
     BOUNDED_SUBGRAPH_FETCH = "BOUNDED_SUBGRAPH_FETCH"
     ACTIVE_RULES_AND_PROCEDURES = "ACTIVE_RULES_AND_PROCEDURES"
+    LINKED_EXPERIENCE_FOR_PROCEDURES = "LINKED_EXPERIENCE_FOR_PROCEDURES"
 
 
 CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
@@ -21,7 +22,7 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
           AND n.scope_type IN $allowed_scopes
           AND n.status IN $allowed_statuses
           AND coalesce(n.binding_valid, true) = true
-          AND ($repository IS NULL OR n.validity_repository = $repository)
+          AND ($repository IS NULL OR n.validity_repository IN [$repository, '*'])
         OPTIONAL MATCH (n)-[:SUPPORTED_BY]->(ev:Evidence)
         OPTIONAL MATCH (n)-[:APPLIES_TO]->(target)
         RETURN n, score, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
@@ -33,7 +34,7 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
           AND n.scope_type IN $allowed_scopes
           AND n.status IN $allowed_statuses
           AND coalesce(n.binding_valid, true) = true
-          AND ($repository IS NULL OR n.validity_repository = $repository)
+          AND ($repository IS NULL OR n.validity_repository IN [$repository, '*'])
         OPTIONAL MATCH (n)-[:SUPPORTED_BY]->(ev:Evidence)
         OPTIONAL MATCH (n)-[:APPLIES_TO]->(target)
         RETURN n, score, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
@@ -84,10 +85,24 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
           AND n.scope_type IN $allowed_scopes
           AND n.status IN $allowed_statuses
           AND coalesce(n.binding_valid, true) = true
-          AND ($repository IS NULL OR n.validity_repository = $repository)
+          AND ($repository IS NULL OR n.validity_repository IN [$repository, '*'])
         OPTIONAL MATCH (n)-[:SUPPORTED_BY]->(ev:Evidence)
         OPTIONAL MATCH (n)-[:APPLIES_TO]->(target)
         RETURN n, 0.85 AS score, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
+        LIMIT $limit
+    """,
+    QueryTemplateId.LINKED_EXPERIENCE_FOR_PROCEDURES: """
+        MATCH (exp)-[:APPLIES_TO]->(proc:Procedure)
+        WHERE proc.id IN $procedure_urns
+          AND (exp:Lesson OR exp:Incident OR exp:Rule)
+          AND exp.org = $org
+          AND exp.scope_type IN $allowed_scopes
+          AND exp.status IN $allowed_statuses
+          AND coalesce(exp.binding_valid, true) = true
+          AND ($repository IS NULL OR exp.validity_repository IN [$repository, '*'])
+        OPTIONAL MATCH (exp)-[:SUPPORTED_BY]->(ev:Evidence)
+        OPTIONAL MATCH (exp)-[:APPLIES_TO]->(target)
+        RETURN exp AS n, 0.90 AS score, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
         LIMIT $limit
     """,
 }

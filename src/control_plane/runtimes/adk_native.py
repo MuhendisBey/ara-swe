@@ -538,6 +538,44 @@ class ADKNativeRuntime:
                 return exec_fn("query_metrics", {})
             tools.append(FunctionTool(query_metrics))
 
+        # Bind any dynamically discovered tools (e.g., McpToolProvider tools) cleanly to FunctionTool
+        builtin_names = {
+            "list_files",
+            "code_read",
+            "code_write",
+            "install_dependencies",
+            "run_unit_tests",
+            "run_static_analysis",
+            "run_build",
+            "git_status",
+            "git_diff",
+            "git_commit",
+            "deploy_release",
+            "verify_target_version",
+            "rollback_release",
+            "http_healthcheck",
+            "browser_check",
+            "query_metrics",
+        }
+        for dyn_name, reg_entry in resolved.items():
+            if dyn_name in builtin_names:
+                continue
+
+            def _make_dyn_tool(tool_key: str, tool_desc: str) -> FunctionTool:
+                def _invoke(payload_json: str = "{}") -> dict[str, Any]:
+                    try:
+                        parsed = json.loads(payload_json) if payload_json else {}
+                        payload = parsed if isinstance(parsed, dict) else {"value": parsed}
+                    except json.JSONDecodeError:
+                        payload = {"input": payload_json}
+                    return exec_fn(tool_key, payload)
+
+                _invoke.__name__ = re.sub(r"[^a-zA-Z0-9_]", "_", tool_key)
+                _invoke.__doc__ = tool_desc
+                return FunctionTool(_invoke)
+
+            tools.append(_make_dyn_tool(dyn_name, reg_entry.definition.description))
+
         return tools
 
     @staticmethod

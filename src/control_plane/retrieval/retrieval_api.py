@@ -7,7 +7,7 @@ from typing import Any
 from neo4j import Driver
 from pydantic import BaseModel, ConfigDict, Field
 
-from control_plane.memory.contracts import MemoryHit, MemoryQuery, MemoryStatus
+from control_plane.memory.contracts import MemoryHit, MemoryQuery, MemoryStatus, MemoryType
 from control_plane.memory.providers.neo4j_graph import Neo4jMemoryProvider, _scope_authority_label
 from control_plane.memory.validity import evaluate_entry_validity
 from control_plane.retrieval.cypher_templates import CYPHER_TEMPLATES, QueryTemplateId
@@ -129,6 +129,28 @@ class RetrievalAPI:
                 entry = self._provider.record_to_entry(row["n"], row["evidences"], row["targets"])
                 self._merge_hit(hits_by_id, entry, float(row["score"]), query)
 
+            # Pull field Lessons / Incidents linked via APPLIES_TO to retrieved Procedures (ADR-020)
+            proc_urns = [
+                urn
+                for urn, hit in hits_by_id.items()
+                if hit.entry.type == MemoryType.PROCEDURE
+            ]
+            linked_proc_exp_urns: set[str] = set()
+            if proc_urns:
+                linked_rows = session.run(
+                    CYPHER_TEMPLATES[QueryTemplateId.LINKED_EXPERIENCE_FOR_PROCEDURES],
+                    procedure_urns=proc_urns,
+                    org=query.org,
+                    allowed_scopes=allowed_scopes,
+                    allowed_statuses=allowed_statuses,
+                    repository=query.repository,
+                    limit=max(query.limit * 2, 10),
+                ).data()
+                for row in linked_rows:
+                    entry = self._provider.record_to_entry(row["n"], row["evidences"], row["targets"])
+                    self._merge_hit(hits_by_id, entry, float(row["score"]), query)
+                    linked_proc_exp_urns.add(entry.memory_id)
+
             # 3. Bounded traversal + Ephemeral What-If Overlay (ADR-016)
             simulated_impacts: list[SimulatedImpactItem] = []
             if seed_urns:
@@ -149,11 +171,11 @@ class RetrievalAPI:
                     )
                     simulated_impacts = simulator.simulate(subgraph, request.scenario_delta)
 
-        # Boost graph proximity for knowledge nodes directly linked to impacted topology
+        # Boost graph proximity for knowledge nodes directly linked to impacted topology or retrieved procedures
         impacted_urns = {item.urn for item in simulated_impacts} | set(seed_urns)
         graph_prox: dict[str, float] = {}
         for urn, hit in hits_by_id.items():
-            if set(hit.entry.applies_to_urns) & impacted_urns or urn in impacted_urns:
+            if urn in linked_proc_exp_urns or set(hit.entry.applies_to_urns) & impacted_urns or urn in impacted_urns:
                 graph_prox[urn] = 1.0
                 if urn in impacted_urns:
                     hits_by_id[urn] = hit.model_copy(update={"impact_tag": "SIMULATED_IMPACT"})

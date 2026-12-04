@@ -23,6 +23,7 @@ from control_plane.domain.urns import (
     validate_urn,
 )
 from control_plane.memory.contracts import (
+    AutomationLevel,
     EvidenceRef,
     MemoryCandidate,
     MemoryEntry,
@@ -249,7 +250,7 @@ class Neo4jMemoryProvider:
                   AND n.scope_type IN $allowed_scopes
                   AND n.status IN $allowed_statuses
                   AND coalesce(n.binding_valid, true) = true
-                  AND ($repository IS NULL OR n.validity_repository = $repository)
+                  AND ($repository IS NULL OR n.validity_repository IN [$repository, '*'])
                 OPTIONAL MATCH (n)-[:SUPPORTED_BY]->(ev:Evidence)
                 OPTIONAL MATCH (n)-[:APPLIES_TO]->(target)
                 RETURN n, score, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
@@ -273,7 +274,7 @@ class Neo4jMemoryProvider:
                       AND n.scope_type IN $allowed_scopes
                       AND n.status IN $allowed_statuses
                       AND coalesce(n.binding_valid, true) = true
-                      AND ($repository IS NULL OR n.validity_repository = $repository)
+                      AND ($repository IS NULL OR n.validity_repository IN [$repository, '*'])
                     OPTIONAL MATCH (n)-[:SUPPORTED_BY]->(ev:Evidence)
                     OPTIONAL MATCH (n)-[:APPLIES_TO]->(target)
                     RETURN n, score, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
@@ -379,7 +380,12 @@ class Neo4jMemoryProvider:
             ).single()
         return int(rec["affected"]) if rec else 0
 
-    def export_knowledge_snapshot(self, *, org: str) -> dict[str, Any]:
+    def export_knowledge_snapshot(
+        self,
+        *,
+        org: str,
+        sanitize_local_bindings: bool = False,
+    ) -> dict[str, Any]:
         """Export knowledge entries and conflict/supersedes edges for backup/restore verification."""
         with self._driver.session() as session:
             rows = session.run(
@@ -401,10 +407,12 @@ class Neo4jMemoryProvider:
                 """,
                 org=org,
             ).data()
-        entries = [
-            self.record_to_entry(r["n"], r["evidences"], r["targets"]).model_dump(mode="json")
-            for r in rows
-        ]
+        entries: list[dict[str, Any]] = []
+        for r in rows:
+            item = self.record_to_entry(r["n"], r["evidences"], r["targets"]).model_dump(mode="json")
+            if sanitize_local_bindings:
+                item["local_binding_manifest"] = None
+            entries.append(item)
         return {"org": org, "entries": entries, "conflicts": conflicts}
 
     def restore_knowledge_snapshot(self, snapshot: dict[str, Any]) -> int:
@@ -599,6 +607,7 @@ class Neo4jMemoryProvider:
             applies_to_urns=cand.applies_to_urns,
             abstract_contract=cand.abstract_contract,
             local_binding_manifest=cand.local_binding_manifest,
+            automation_level=cand.automation_level,
             binding_valid=(
                 cand.local_binding_manifest.is_valid
                 if cand.local_binding_manifest is not None
@@ -636,6 +645,7 @@ class Neo4jMemoryProvider:
             "shareability": entry.shareability.value,
             "classification": entry.classification.value,
             "ontology_version": entry.ontology_version,
+            "automation_level": entry.automation_level.value if entry.automation_level else None,
             "conflict_status": entry.conflict_status.value,
             "supersedes": entry.supersedes,
             "superseded_by": entry.superseded_by,
@@ -760,6 +770,11 @@ class Neo4jMemoryProvider:
             shareability=Shareability(props.get("shareability", Shareability.LOCAL_ONLY.value)),
             classification=Classification(props.get("classification", Classification.INTERNAL.value)),
             ontology_version=props.get("ontology_version", ONTOLOGY_VERSION_V1),
+            automation_level=(
+                AutomationLevel(props["automation_level"])
+                if props.get("automation_level")
+                else None
+            ),
             conflict_status=ConflictStatus(props.get("conflict_status", ConflictStatus.CONSISTENT.value)),
             supersedes=props.get("supersedes"),
             superseded_by=props.get("superseded_by"),
