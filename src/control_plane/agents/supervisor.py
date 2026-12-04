@@ -144,6 +144,8 @@ class Supervisor:
         task_id: str,
         repo_path: str,
         base_branch: str,
+        bootstrap_if_empty: bool = True,
+        toolchain: str | None = None,
         extra_providers: list[ToolProvider] | None = None,
         denied_runtimes: set[str] | None = None,
     ) -> tuple[LocalBranchWorkspace, ToolRegistry, dict[str, WorkerRuntime], RuntimeRouter]:
@@ -154,11 +156,18 @@ class Supervisor:
             base_branch=base_branch,
             forbidden_patterns=tool_policy.forbidden_command_patterns,
             protected_branches=tool_policy.protected_branches,
+            bootstrap_if_empty=bootstrap_if_empty,
         )
         registry = ToolRegistry(tool_policy, artifact_store=self._artifacts)
         registry.register_provider(FilesystemToolProvider(workspace, self._artifacts))
         registry.register_provider(GitToolProvider(workspace, self._artifacts))
-        registry.register_provider(ShellBuildTestToolProvider(workspace, self._artifacts))
+        registry.register_provider(
+            ShellBuildTestToolProvider(
+                workspace,
+                self._artifacts,
+                explicit_toolchain=toolchain,
+            )
+        )
         for extra in self._extra_tool_providers + list(extra_providers or []):
             registry.register_provider(extra)
 
@@ -221,7 +230,15 @@ class Supervisor:
             events=[evt_received],
         )
 
-        # 2. Automated Topology Sync + Policy-hardened LocalBranchWorkspace -> PLANNED (v2)
+        # 2. Policy-hardened LocalBranchWorkspace (with greenfield bootstrap) + Topology Sync -> PLANNED (v2)
+        workspace, _registry, runtimes, router = self._build_runtime_infra(
+            task_id=tid,
+            repo_path=repo_ref.repo_path,
+            base_branch=repo_ref.base_branch,
+            bootstrap_if_empty=repo_ref.bootstrap_if_empty,
+            toolchain=repo_ref.toolchain,
+        )
+        ws_info = workspace.info()
         topo_summary = self._topology_sync.sync_repository(
             repo_ref.repo_path,
             org=repo_ref.org,
@@ -229,12 +246,6 @@ class Supervisor:
             team=repo_ref.team,
             repo_name=repo_ref.repo_name,
         )
-        workspace, _registry, runtimes, router = self._build_runtime_infra(
-            task_id=tid,
-            repo_path=repo_ref.repo_path,
-            base_branch=repo_ref.base_branch,
-        )
-        ws_info = workspace.info()
 
         state = self._transition(
             state,
@@ -354,6 +365,8 @@ class Supervisor:
                         task_id=tid,
                         repo_path=repo_ref.repo_path,
                         base_branch=repo_ref.base_branch,
+                        bootstrap_if_empty=repo_ref.bootstrap_if_empty,
+                        toolchain=repo_ref.toolchain,
                         denied_runtimes={failed_rt_id},
                     )
                     fallback_route = recovery_router.select_runtime(
@@ -423,6 +436,16 @@ class Supervisor:
                     mutate=lambda s, dr=dev_result: self._apply_developer_result(s, dr),
                     checkpoint_next_profile=AgentProfileName.QA,
                 )
+
+                # For greenfield repos starting with zero indexed components, sync newly created files into Neo4j
+                if not topo_summary.components and dev_result.commits:
+                    topo_summary = self._topology_sync.sync_repository(
+                        repo_ref.repo_path,
+                        org=repo_ref.org,
+                        domain=repo_ref.domain,
+                        team=repo_ref.team,
+                        repo_name=repo_ref.repo_name,
+                    )
 
                 # --- QA Phase ---
                 qa_profile_cfg = load_profile_config(AgentProfileName.QA)
@@ -723,6 +746,8 @@ class Supervisor:
             task_id=task_id,
             repo_path=repo_ref.repo_path,
             base_branch=repo_ref.base_branch,
+            bootstrap_if_empty=repo_ref.bootstrap_if_empty,
+            toolchain=repo_ref.toolchain,
         )
         spec_cfg = load_profile_config(specialist_profile)
         route = router.select_runtime(spec_cfg, neo4j_policies=self._neo4j_policies)
@@ -875,6 +900,8 @@ class Supervisor:
             task_id=tid,
             repo_path=repo_ref.repo_path,
             base_branch=repo_ref.base_branch,
+            bootstrap_if_empty=repo_ref.bootstrap_if_empty,
+            toolchain=repo_ref.toolchain,
         )
 
         # 1. APPROVED -> DEPLOYING
@@ -1089,6 +1116,8 @@ class Supervisor:
             task_id=task_id,
             repo_path=repo_ref.repo_path,
             base_branch=repo_ref.base_branch,
+            bootstrap_if_empty=repo_ref.bootstrap_if_empty,
+            toolchain=repo_ref.toolchain,
         )
         prev_runtime_id = state.runtime_invocation.runtime_id
         prev_session_id = state.runtime_invocation.runtime_session_id if prefer_warm else None

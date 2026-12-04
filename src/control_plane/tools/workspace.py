@@ -47,7 +47,13 @@ class ExecutionWorkspace(Protocol):
 
     def run_command(self, command: str, *, timeout_seconds: int = 120) -> CommandResult: ...
 
-    def run_argv(self, argv: list[str], *, timeout_seconds: int = 120) -> CommandResult: ...
+    def run_argv(
+        self,
+        argv: list[str],
+        *,
+        timeout_seconds: int = 120,
+        env_overrides: dict[str, str] | None = None,
+    ) -> CommandResult: ...
 
     def git_diff(self, *, base_ref: str | None = None) -> str: ...
 
@@ -75,13 +81,9 @@ class LocalBranchWorkspace:
         base_branch: str = "main",
         forbidden_patterns: list[str] | None = None,
         protected_branches: set[str] | None = None,
+        bootstrap_if_empty: bool = True,
     ) -> None:
         self._root = Path(repo_path).resolve()
-        if not (self._root / ".git").exists():
-            raise WorkspaceSecurityError(
-                f"Workspace root {self._root} is not a Git repository",
-                details={"workspace_root": str(self._root)},
-            )
         self._task_id = task_id
         self._base_branch = base_branch
         self._branch_name = f"agent/task-{task_id}"
@@ -89,7 +91,80 @@ class LocalBranchWorkspace:
         self._write_lock = threading.Lock()
         patterns = forbidden_patterns if forbidden_patterns is not None else _DEFAULT_FORBIDDEN_PATTERNS
         self._forbidden_regexes = [re.compile(p, re.IGNORECASE) for p in patterns]
+        self._ensure_repository_initialized(bootstrap_if_empty=bootstrap_if_empty)
         self._ensure_task_branch()
+
+    def _assert_safe_bootstrap_root(self) -> None:
+        if len(self._root.parts) <= 2 or self._root == Path.home().resolve():
+            raise WorkspaceSecurityError(
+                f"Refusing to bootstrap Git repository at unsafe root {self._root}",
+                details={"workspace_root": str(self._root)},
+            )
+        if self._root.exists():
+            ignored = {".venv", "venv", "node_modules", "__pycache__"}
+            for current, dirnames, _filenames in os.walk(self._root):
+                current_path = Path(current)
+                rel = current_path.relative_to(self._root)
+                if len(rel.parts) >= 3:
+                    dirnames[:] = []
+                    continue
+                if current_path != self._root and (current_path / ".git").exists():
+                    raise WorkspaceSecurityError(
+                        f"Refusing to bootstrap Git repository inside umbrella directory {self._root}",
+                        details={"workspace_root": str(self._root), "nested_repo": str(current_path)},
+                    )
+                dirnames[:] = [d for d in dirnames if d not in ignored and d != ".git"]
+
+    def _has_head_commit(self) -> bool:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=self._root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0
+
+    def _ensure_repository_initialized(self, *, bootstrap_if_empty: bool) -> None:
+        git_dir = self._root / ".git"
+        if not git_dir.exists():
+            if not bootstrap_if_empty:
+                raise WorkspaceSecurityError(
+                    f"Workspace root {self._root} is not a Git repository",
+                    details={"workspace_root": str(self._root)},
+                )
+            self._assert_safe_bootstrap_root()
+            self._root.mkdir(parents=True, exist_ok=True)
+            self._run_git("init", "-b", self._base_branch)
+            self._run_git(
+                "-c",
+                "user.name=ControlPlaneAgent",
+                "-c",
+                "user.email=control-plane@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "chore: bootstrap empty repository",
+            )
+            return
+
+        if not self._has_head_commit():
+            if not bootstrap_if_empty:
+                raise WorkspaceSecurityError(
+                    f"Workspace repository {self._root} has no commits on HEAD",
+                    details={"workspace_root": str(self._root)},
+                )
+            self._run_git("symbolic-ref", "HEAD", f"refs/heads/{self._base_branch}")
+            self._run_git(
+                "-c",
+                "user.name=ControlPlaneAgent",
+                "-c",
+                "user.email=control-plane@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "chore: bootstrap empty repository",
+            )
 
     @property
     def root(self) -> Path:
@@ -193,6 +268,10 @@ class LocalBranchWorkspace:
             ".pytest_cache",
             ".ruff_cache",
             ".mypy_cache",
+            "dist",
+            "build",
+            "coverage",
+            ".tizen",
         }
         files: list[str] = []
         for path in sorted(base.rglob("*")):
@@ -254,17 +333,26 @@ class LocalBranchWorkspace:
             duration_ms=duration_ms,
         )
 
-    def run_argv(self, argv: list[str], *, timeout_seconds: int = 120) -> CommandResult:
+    def run_argv(
+        self,
+        argv: list[str],
+        *,
+        timeout_seconds: int = 120,
+        env_overrides: dict[str, str] | None = None,
+    ) -> CommandResult:
         import shlex
         import time
 
         joined = shlex.join(argv)
         self.validate_command(joined)
+        env = self._subprocess_env()
+        if env_overrides:
+            env.update(env_overrides)
         start = time.monotonic()
         proc = subprocess.run(
             argv,
             cwd=self._root,
-            env=self._subprocess_env(),
+            env=env,
             shell=False,
             capture_output=True,
             text=True,

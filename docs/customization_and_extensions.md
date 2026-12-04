@@ -149,3 +149,13 @@ To connect a new programmatic runtime:
   - `n.status IN $allowed_statuses`,
   - `coalesce(n.binding_valid, true) = true` (Binding Gate protection).
 - **Memory Promotion Strictness (`src/control_plane/memory/policy.py`):** Tune `MemoryPolicy(deny_unvalidated_lessons=True, min_confidence=0.6)` if you require higher/lower confidence thresholds before QA-unconfirmed `MemoryCandidate`s are retained as `CANDIDATE` vs `CORROBORATED` / `VALIDATED`.
+
+---
+
+## 6. Polyglot Toolchains, Topology Extractors & Greenfield Bootstrap (`ADR-019`)
+
+- **Toolchain Selection (`src/control_plane/tools/toolchains/`):** `ShellBuildTestToolProvider` delegates `install_dependencies`, `run_build`, `run_unit_tests`, and `run_static_analysis` to `ToolchainRegistry`:
+  - Built-in adapters: `PythonToolchainAdapter` (`.venv/bin/python` preference + AST + `pytest`) and `TypeScriptToolchainAdapter` (`tsc --noEmit`, Vitest/Jest/`npm test`, ESLint/`tsc` fallback, `npm ci`/`npm install`, plus Tizen `config.xml` XML check and optional `tizen build-web`).
+  - Set `RepositoryRef(toolchain="typescript" | "tizen" | "python", ...)` to override auto-detection, or register a custom `ToolchainAdapter` implementation in `ToolchainRegistry`.
+- **Topology Extractors (`src/control_plane/memory/extractors/`):** `TopologySyncWorker` runs all matching `TopologyExtractor` plugins in `TopologyExtractorRegistry` (`PythonTopologyExtractor` and `TypeScriptTopologyExtractor`, covering `.ts`/`.tsx`, `tsconfig.json` path aliases, `*.test.ts`/`*.spec.ts`, and Tizen `config.xml`).
+- **Greenfield Repositories:** `RepositoryRef.bootstrap_if_empty` defaults to `True`, allowing `LocalBranchWorkspace` to initialize an empty directory (or unborn Git repo) on `base_branch` with an anchor commit before isolating edits on `agent/task-<task_id>`. Directories containing nested `.git` child repositories (umbrella workspaces) are strictly rejected.

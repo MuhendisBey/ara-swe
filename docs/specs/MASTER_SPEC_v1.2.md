@@ -69,6 +69,9 @@ It is backed by a **Neo4j-first Engineering Knowledge Graph**, **PostgreSQL oper
 - **ADR-018 / D36 (`ExecutionWorkspace` Port & V1 `LocalBranchWorkspace`):**
   - `filesystem`, `git`, `shell`, and `build_test` ToolProviders operate exclusively through an `ExecutionWorkspace` port (never raw hardcoded paths).
   - V1 implements `LocalBranchWorkspace`: creates/checks out an isolated task branch (`agent/task-<task_id>`), never writes directly to `main`/`master`, enforces single-writer serialization on repository mutations (while allowing parallel read-only discovery/QA), enforces a strict `workspace_root` path jail, and blocks forbidden shell/git commands via `tool_policies.yaml`.
+- **ADR-019 (Polyglot `ToolchainAdapter` & `TopologyExtractor` Ports + Greenfield Bootstrap — V1.1):**
+  - Build/test/lint execution inside `ShellBuildTestToolProvider` and language indexing inside `TopologySyncWorker` are decoupled behind pluggable `ToolchainAdapter` (`tools/toolchains/`) and `TopologyExtractor` (`memory/extractors/`) ports, shipping Python and TypeScript/Tizen Web adapters in V1.1 while preserving identical `ToolResult`, MinIO artifact, and Ontology V1 URN contracts.
+  - `LocalBranchWorkspace` supports optional greenfield repository bootstrap (`bootstrap_if_empty=True` on `RepositoryRef`), safely initializing `git init -b <base_branch>` with an empty anchor commit (and refusing nested-repo umbrella directories per workspace rules) before isolating edits on `agent/task-<task_id>`.
 
 ---
 
@@ -89,6 +92,7 @@ It is backed by a **Neo4j-first Engineering Knowledge Graph**, **PostgreSQL oper
 5. **Apollo Recalls & Release Channels:** Reserve `release_channel` (`canary | fast | stable`) and `RECALLED` lifecycle enum values in contract definitions only.
 6. **Eval-Gated Promotion (AIP Evals):** Persist structured `ExecutionTrace` summaries and maintain a golden retrieval test dataset; keep promotion gated by deterministic tests + human approval in V1.
 7. **Advanced Execution Infrastructure (`GitWorktreeWorkspace`, Ephemeral Container/MicroVM Sandboxes, Distributed NATS/A2A Horizontal Workers):** Keep `ExecutionWorkspace` and `MessageBus` ports clean; implement only `LocalBranchWorkspace` and in-process dispatch in V1.
+8. **Additional Polyglot Language Packs (`Rust`, `C`, `C++`, `Bash`, `Perl`) & Universal `TreeSitterTopologyExtractor` (`ADR-019`):** Beyond V1.1's `Python` and `TypeScript/Tizen` adapters, add dedicated `ToolchainAdapter` implementations (`Cargo`, `CMake/Make/Clang/GCC`, `ShellCheck/bats`, `perl -c/prove`) paired with a universal `TreeSitterTopologyExtractor` implementing the `TopologyExtractor` protocol for Neo4j AST topology extraction without altering domain or graph contracts.
 
 ---
 
@@ -236,13 +240,14 @@ src/control_plane/
 │   ├── extractor.py         # execution trace -> MemoryCandidate[]
 │   ├── validity.py          # repo/branch/commit staleness detection
 │   ├── ingestion_worker.py  # idempotent PostgreSQL outbox -> Neo4j writer
-│   ├── topology_sync.py     # deterministic Git/manifest/AST -> Neo4j topology indexer
+│   ├── topology_sync.py     # deterministic Git/manifest/extractor -> Neo4j topology indexer
+│   ├── extractors/          # TopologyExtractor port, Python & TypeScript/Tizen extractors (ADR-019)
 │   └── providers/
 │       └── neo4j_graph.py   # authoritative V1 Neo4j graph + full-text + vector provider
 ├── retrieval/               # retrieval_api, entity_resolution, cypher_templates, overlay_simulator, reranker
 ├── context/                 # context_builder, compaction, portable_checkpoint
 ├── runtimes/                # contracts, router, capability_registry, session_metadata, adk_native, adapters/
-├── tools/                   # contracts, registry, policy, workspace (port + local_branch), providers/
+├── tools/                   # contracts, registry, policy, workspace, toolchains/, providers/
 ├── artifacts/               # object_store (MinIO/S3), manifest, checksums
 └── observability/           # structured events, metrics, audit log
 ```

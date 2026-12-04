@@ -457,21 +457,27 @@ class ADKNativeRuntime:
                 return exec_fn("code_write", {"path": path, "content": content})
             tools.append(FunctionTool(code_write))
 
+        if "install_dependencies" in resolved:
+            def install_dependencies() -> dict[str, Any]:
+                """Install workspace dependencies using the detected project toolchain."""
+                return exec_fn("install_dependencies", {})
+            tools.append(FunctionTool(install_dependencies))
+
         if "run_unit_tests" in resolved:
             def run_unit_tests(target: str = "tests") -> dict[str, Any]:
-                """Run pytest unit tests inside the isolated ExecutionWorkspace."""
+                """Run project unit tests inside the isolated ExecutionWorkspace."""
                 return exec_fn("run_unit_tests", {"target": target})
             tools.append(FunctionTool(run_unit_tests))
 
         if "run_static_analysis" in resolved:
             def run_static_analysis() -> dict[str, Any]:
-                """Run deterministic Python static analysis inside the isolated ExecutionWorkspace."""
+                """Run deterministic static analysis / lint inside the isolated ExecutionWorkspace."""
                 return exec_fn("run_static_analysis", {})
             tools.append(FunctionTool(run_static_analysis))
 
         if "run_build" in resolved:
             def run_build() -> dict[str, Any]:
-                """Verify Python build/syntax inside the isolated ExecutionWorkspace."""
+                """Verify project build/typecheck inside the isolated ExecutionWorkspace."""
                 return exec_fn("run_build", {})
             tools.append(FunctionTool(run_build))
 
@@ -545,6 +551,8 @@ class ADKNativeRuntime:
             planned_edits: dict[str, str] = dict(context_pack.extra.get("planned_edits", {}))
             for rel_path, content in planned_edits.items():
                 calls.append(("code_write", {"path": rel_path, "content": content}))
+            if context_pack.extra.get("install_dependencies"):
+                calls.append(("install_dependencies", {}))
             calls.append(("run_build", {}))
             calls.append(("run_unit_tests", {"target": test_target}))
             calls.append(("git_commit", {"message": f"feat({context_pack.task_id}): {context_pack.objective[:60]}"}))

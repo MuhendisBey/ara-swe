@@ -1,6 +1,6 @@
-# Architectural Decision Records (`ADR-001`–`ADR-018`)
+# Architectural Decision Records (`ADR-001`–`ADR-019`)
 
-All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`).
+All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`) plus V1.1 `ADR-019`.
 
 ## ADR-001 (D01): Google ADK as Control-Plane Framework
 - **Context:** The Control Plane needs deterministic multi-agent orchestration, typed tool interfaces, and session/runner abstractions.
@@ -59,3 +59,7 @@ All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`).
 
 ## ADR-018 (D36): `ExecutionWorkspace` Port & V1 `LocalBranchWorkspace`
 - **Decision:** All filesystem, git, shell, and test providers execute exclusively through `ExecutionWorkspace`. V1 `LocalBranchWorkspace` isolates work onto `agent/task-<task_id>`, blocks mutations on `main`/`master`, enforces a strict `workspace_root` path jail, and serializes writes.
+
+## ADR-019: Polyglot `ToolchainAdapter` & `TopologyExtractor` Ports + Greenfield Bootstrap (V1.1)
+- **Context:** Supporting multi-language repositories (e.g., TypeScript/Tizen Web alongside Python) and empty greenfield directories should not leak language assumptions into `Supervisor`, `ShellBuildTestToolProvider`, or `TopologySyncWorker`.
+- **Decision:** Introduce `ToolchainAdapter` / `ToolchainRegistry` (`src/control_plane/tools/toolchains/`) and `TopologyExtractor` / `TopologyExtractorRegistry` (`src/control_plane/memory/extractors/`), shipping Python and TypeScript/Tizen Web adapters in V1.1 while deferring `Rust`, `C`, `C++`, `Bash`, and `Perl` (+ universal `TreeSitterTopologyExtractor`). Add `bootstrap_if_empty` and `toolchain` options on `RepositoryRef` and `LocalBranchWorkspace` with umbrella-repo protection.

@@ -38,6 +38,8 @@ class RepositoryRef(BaseModel):
     repo_path: str
     base_branch: str = "main"
     commit_sha: str | None = None
+    bootstrap_if_empty: bool = True
+    toolchain: str | None = None
 
 
 class TaskRequest(BaseModel):

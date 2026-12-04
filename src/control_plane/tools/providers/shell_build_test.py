@@ -1,11 +1,7 @@
-"""Shell, Build, Unit Test, and Static Analysis ToolProvider via ExecutionWorkspace (ADR-018)."""
+"""Shell, Build, Unit Test, and Static Analysis ToolProvider delegating to ToolchainRegistry (ADR-018, ADR-019)."""
 
 from __future__ import annotations
 
-import ast
-import sys
-import time
-from pathlib import Path
 from typing import Any
 
 from control_plane.artifacts.object_store import MinioArtifactStore
@@ -14,6 +10,11 @@ from control_plane.domain.enums import AgentProfileName, Capability
 from control_plane.memory.contracts import ProviderHealth
 from control_plane.runtimes.contracts import CancelResult
 from control_plane.tools.contracts import ToolDefinition, ToolExecutionContext, ToolResult
+from control_plane.tools.toolchains import (
+    ToolchainExecutionOutcome,
+    ToolchainRegistry,
+    build_default_toolchain_registry,
+)
 from control_plane.tools.workspace import ExecutionWorkspace
 
 
@@ -22,9 +23,14 @@ class ShellBuildTestToolProvider:
         self,
         workspace: ExecutionWorkspace,
         artifact_store: MinioArtifactStore | None = None,
+        *,
+        toolchain_registry: ToolchainRegistry | None = None,
+        explicit_toolchain: str | None = None,
     ) -> None:
         self._workspace = workspace
         self._artifacts = artifact_store
+        self._toolchains = toolchain_registry or build_default_toolchain_registry()
+        self._explicit_toolchain = explicit_toolchain
 
     def provider_id(self) -> str:
         return "shell_build_test"
@@ -51,27 +57,62 @@ class ShellBuildTestToolProvider:
                 mutating=True,
             ),
             ToolDefinition(
+                name="install_dependencies",
+                canonical_name="install_dependencies",
+                capability=Capability.BUILD,
+                description="Install workspace dependencies using the detected project toolchain (Python/TypeScript).",
+                requires_idempotency_key=True,
+                mutating=True,
+            ),
+            ToolDefinition(
                 name="run_build",
                 canonical_name="run_build",
                 capability=Capability.BUILD,
-                description="Verify Python syntax/package build inside ExecutionWorkspace.",
+                description="Verify project build and typecheck inside ExecutionWorkspace using the detected toolchain.",
                 mutating=False,
             ),
             ToolDefinition(
                 name="run_unit_tests",
                 canonical_name="run_unit_tests",
                 capability=Capability.UNIT_TEST,
-                description="Execute pytest unit tests inside ExecutionWorkspace.",
+                description="Execute unit tests inside ExecutionWorkspace using the detected toolchain.",
                 mutating=False,
             ),
             ToolDefinition(
                 name="run_static_analysis",
                 canonical_name="run_static_analysis",
                 capability=Capability.STATIC_ANALYSIS,
-                description="Run deterministic Python AST/compile static analysis inside ExecutionWorkspace.",
+                description="Run deterministic static analysis / lint inside ExecutionWorkspace using the detected toolchain.",
                 mutating=False,
             ),
         ]
+
+    def _outcome_to_tool_result(
+        self,
+        *,
+        tool_name: str,
+        outcome: ToolchainExecutionOutcome,
+        context: ToolExecutionContext,
+    ) -> ToolResult:
+        artifact_refs: list[ArtifactRef] = []
+        if self._artifacts is not None:
+            artifact_refs.append(
+                self._artifacts.put_artifact(
+                    task_id=context.task_id,
+                    name=outcome.artifact_name,
+                    content=outcome.raw_output,
+                    summary=outcome.summary,
+                )
+            )
+        return ToolResult(
+            tool=tool_name,
+            status="ok" if outcome.passed else "error",
+            exit_code=outcome.exit_code,
+            duration_ms=outcome.duration_ms,
+            summary=outcome.summary,
+            structured=outcome.structured,
+            artifact_refs=artifact_refs,
+        )
 
     def execute(
         self,
@@ -79,7 +120,6 @@ class ShellBuildTestToolProvider:
         typed_input: dict[str, Any],
         context: ToolExecutionContext,
     ) -> ToolResult:
-        start = time.monotonic()
         artifact_refs: list[ArtifactRef] = []
 
         if tool_name == "run_shell":
@@ -105,60 +145,29 @@ class ShellBuildTestToolProvider:
                 artifact_refs=artifact_refs,
             )
 
-        if tool_name == "run_unit_tests":
-            target = typed_input.get("target", "tests")
-            resolved = self._workspace.resolve_path(target)
-            ws_root = Path(self._workspace.info().workspace_root).resolve()
-            rel_target = resolved.relative_to(ws_root).as_posix()
-            res = self._workspace.run_argv([sys.executable, "-B", "-m", "pytest", rel_target, "-v"])
-            raw_out = f"$ {res.command}\nEXIT={res.exit_code}\n{res.stdout}\n{res.stderr}\n"
-            if self._artifacts is not None:
-                artifact_refs.append(
-                    self._artifacts.put_artifact(
-                        task_id=context.task_id,
-                        name="pytest_report.log",
-                        content=raw_out,
-                        summary=f"pytest {target} exit={res.exit_code}",
-                    )
-                )
-            return ToolResult(
-                tool=tool_name,
-                status="ok" if res.exit_code == 0 else "error",
-                exit_code=res.exit_code,
-                duration_ms=res.duration_ms,
-                summary=f"pytest exit={res.exit_code}",
-                structured={"passed": res.exit_code == 0, "stdout": res.stdout[:4000], "stderr": res.stderr[:4000]},
-                artifact_refs=artifact_refs,
+        if tool_name in {
+            "install_dependencies",
+            "run_build",
+            "run_unit_tests",
+            "run_static_analysis",
+        }:
+            adapter = self._toolchains.resolve(
+                self._workspace,
+                explicit_toolchain=self._explicit_toolchain,
             )
-
-        if tool_name in {"run_build", "run_static_analysis"}:
-            py_files = [f for f in self._workspace.list_files(".") if f.endswith(".py")]
-            errors: list[str] = []
-            for rel in py_files:
-                src = self._workspace.read_text(rel)
-                try:
-                    ast.parse(src, filename=rel)
-                except SyntaxError as exc:
-                    errors.append(f"{rel}:{exc.lineno}: {exc.msg}")
-            passed = len(errors) == 0
-            report = f"Checked {len(py_files)} Python files; errors={errors}"
-            if self._artifacts is not None:
-                artifact_refs.append(
-                    self._artifacts.put_artifact(
-                        task_id=context.task_id,
-                        name=f"{tool_name}.log",
-                        content=report + "\n",
-                        summary=report,
-                    )
-                )
-            return ToolResult(
-                tool=tool_name,
-                status="ok" if passed else "error",
-                exit_code=0 if passed else 1,
-                duration_ms=int((time.monotonic() - start) * 1000),
-                summary=report,
-                structured={"passed": passed, "files_checked": len(py_files), "errors": errors},
-                artifact_refs=artifact_refs,
+            if tool_name == "install_dependencies":
+                outcome = adapter.install_dependencies(self._workspace)
+            elif tool_name == "run_build":
+                outcome = adapter.build(self._workspace)
+            elif tool_name == "run_unit_tests":
+                target = str(typed_input.get("target", "tests"))
+                outcome = adapter.unit_test(self._workspace, target=target)
+            else:
+                outcome = adapter.static_analysis(self._workspace)
+            return self._outcome_to_tool_result(
+                tool_name=tool_name,
+                outcome=outcome,
+                context=context,
             )
 
         return ToolResult(
