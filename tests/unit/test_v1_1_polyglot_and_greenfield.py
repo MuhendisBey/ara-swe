@@ -317,3 +317,21 @@ def test_toolchain_registry_has_python_and_typescript() -> None:
     reg: ToolchainRegistry = build_default_toolchain_registry()
     assert reg.available_toolchains() == ["python", "typescript"]
     assert Capability.BUILD in {Capability.BUILD}
+
+
+def test_typescript_docker_wrap_argv_and_gemini4_profile_tiers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from control_plane.config import load_profile_config
+
+    monkeypatch.setattr("control_plane.tools.toolchains.typescript_adapter.shutil.which", lambda name: "/usr/local/bin/docker" if name == "docker" else None)
+    adapter = TypeScriptToolchainAdapter(docker_mode=True, node_image="node:20-bookworm-slim")
+    ws_root = (tmp_path / "app").resolve()
+    wrapped = adapter._wrap_argv(ws_root, [str(ws_root / "node_modules" / ".bin" / "vitest"), "run"])
+    assert wrapped[0:4] == ["docker", "run", "--rm", "--init"]
+    assert "node:20-bookworm-slim" in wrapped
+    assert "./node_modules/.bin/vitest" in wrapped
+    assert adapter._has_node_tool("npm") is True
+
+    assert load_profile_config(AgentProfileName.REVIEWER).llm_model == "gemini-4-carbon"
+    assert load_profile_config(AgentProfileName.DEVELOPER).llm_model == "gemini-4-hydrogen"
+    assert load_profile_config(AgentProfileName.QA).llm_model == "gemini-3.8-flash"
+    assert load_profile_config(AgentProfileName.REPOSITORY_EXPLORER).llm_model == "gemini-3.5-flash-lite"

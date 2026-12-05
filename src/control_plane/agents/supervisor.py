@@ -1025,10 +1025,14 @@ class Supervisor:
                 s, ver_route.selected_runtime_id, RuntimeInvocationStatus.ACTIVE
             ),
         )
+        ver_extra: dict[str, Any] = {}
+        if "healthcheck_url" in state.request.metadata:
+            ver_extra["healthcheck_url"] = state.request.metadata["healthcheck_url"]
         ver_pack = self._composer.compose(
             task_state=state,
             target_profile=AgentProfileName.PRODUCTION_VERIFIER,
             profile_config=ver_cfg,
+            extra=ver_extra,
         )
         ver_msg = build_verifier_work_order(state, causation_id=state.audit.events[-1].event_id)
         self._bus.publish(ver_msg)

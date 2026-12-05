@@ -27,15 +27,17 @@ class DeployCommandSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     argv: list[str] | None = None
+    command: list[str] | None = None
     commands: list[list[str]] = Field(default_factory=list)
     version_regex: str | None = None
 
     @model_validator(mode="after")
     def _normalize_commands(self) -> DeployCommandSpec:
-        if self.argv and not self.commands:
-            self.commands = [list(self.argv)]
+        single = self.argv or self.command
+        if single and not self.commands:
+            self.commands = [list(single)]
         if not self.commands or any(not cmd for cmd in self.commands):
-            raise ValueError("DeployCommandSpec requires either non-empty 'argv' or 'commands'")
+            raise ValueError("DeployCommandSpec requires either non-empty 'argv'/'command' or 'commands'")
         return self
 
 

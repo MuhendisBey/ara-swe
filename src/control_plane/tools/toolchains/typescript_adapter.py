@@ -1,8 +1,9 @@
-"""TypeScript & Tizen Web ToolchainAdapter using safe run_argv execution (ADR-019)."""
+"""TypeScript & Tizen Web ToolchainAdapter using safe run_argv execution with optional Docker Node 20 isolation (ADR-019)."""
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 import xml.etree.ElementTree as ET
@@ -29,11 +30,62 @@ _NON_INTERACTIVE_ENV = {"CI": "true"}
 
 
 class TypeScriptToolchainAdapter:
-    """Safe subprocess-argv TypeScript + Tizen Web ToolchainAdapter (shell=False, CI=true)."""
+    """Safe subprocess-argv TypeScript + Tizen Web ToolchainAdapter (shell=False, CI=true, optional Docker Node 20)."""
+
+    def __init__(
+        self,
+        *,
+        docker_mode: bool | None = None,
+        node_image: str | None = None,
+    ) -> None:
+        self._docker_mode = (
+            docker_mode
+            if docker_mode is not None
+            else os.getenv("CONTROL_PLANE_DOCKER_TOOLCHAIN", "").strip().lower()
+            in {"1", "true", "yes"}
+        )
+        self._node_image = node_image or os.getenv(
+            "CONTROL_PLANE_NODE_IMAGE", "node:20-bookworm-slim"
+        )
 
     @property
     def toolchain_id(self) -> str:
         return "typescript"
+
+    def _docker_active(self) -> bool:
+        return self._docker_mode and shutil.which("docker") is not None
+
+    def _wrap_argv(self, ws_root: Path, argv: list[str]) -> list[str]:
+        if not self._docker_active():
+            return argv
+        container_argv = list(argv)
+        root_prefix = f"{ws_root}/"
+        if container_argv and container_argv[0].startswith(root_prefix):
+            container_argv[0] = "./" + container_argv[0][len(root_prefix) :]
+        docker_cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "--init",
+            "-e",
+            "CI=true",
+            "-e",
+            "HOME=/tmp",
+            "-v",
+            f"{ws_root}:/workspace",
+            "-w",
+            "/workspace",
+        ]
+        if hasattr(os, "getuid") and hasattr(os, "getgid"):
+            docker_cmd.extend(["-u", f"{os.getuid()}:{os.getgid()}"])
+        docker_cmd.append(self._node_image)
+        docker_cmd.extend(container_argv)
+        return docker_cmd
+
+    def _has_node_tool(self, tool: str) -> bool:
+        if self._docker_active() and tool in {"node", "npm", "npx"}:
+            return True
+        return shutil.which(tool) is not None
 
     def detect(self, workspace: ExecutionWorkspace) -> bool:
         ws_root = Path(workspace.info().workspace_root).resolve()
@@ -98,7 +150,7 @@ class TypeScriptToolchainAdapter:
                     "reason": "node_modules_present",
                 },
             )
-        if shutil.which("npm") is None:
+        if not self._has_node_tool("npm"):
             return ToolchainExecutionOutcome(
                 passed=False,
                 exit_code=127,
@@ -113,7 +165,11 @@ class TypeScriptToolchainAdapter:
             if (ws_root / "package-lock.json").is_file()
             else ["npm", "install", "--no-audit", "--no-fund"]
         )
-        res = workspace.run_argv(argv, env_overrides=_NON_INTERACTIVE_ENV)
+        res = workspace.run_argv(
+            self._wrap_argv(ws_root, argv),
+            timeout_seconds=300,
+            env_overrides=_NON_INTERACTIVE_ENV,
+        )
         raw_out = f"$ {res.command}\nEXIT={res.exit_code}\n{res.stdout}\n{res.stderr}\n"
         passed = res.exit_code == 0
         return ToolchainExecutionOutcome(
@@ -125,6 +181,7 @@ class TypeScriptToolchainAdapter:
             artifact_name="ts_install_dependencies.log",
             structured={
                 "toolchain": self.toolchain_id,
+                "docker_mode": self._docker_active(),
                 "passed": passed,
                 "command": res.command,
                 "stdout": res.stdout[:4000],
@@ -136,15 +193,18 @@ class TypeScriptToolchainAdapter:
         has_tsconfig = (ws_root / "tsconfig.json").is_file()
         scripts = pkg.get("scripts", {}) if isinstance(pkg.get("scripts"), dict) else {}
         local_tsc = self._local_bin(ws_root, "tsc")
+        # When package.json defines an explicit 'build' script alongside Vite/Tizen bundling in Docker/CI, prefer it if it already checks TS or when no local tsc is used directly
+        if "build" in scripts and self._docker_active() and self._has_node_tool("npm"):
+            return ["npm", "run", "build"]
         if has_tsconfig and local_tsc is not None:
             return [local_tsc, "--noEmit"]
         if has_tsconfig and shutil.which("tsc") is not None:
             return ["tsc", "--noEmit"]
-        if "typecheck" in scripts and shutil.which("npm") is not None:
+        if "typecheck" in scripts and self._has_node_tool("npm"):
             return ["npm", "run", "typecheck"]
-        if "build" in scripts and shutil.which("npm") is not None:
+        if "build" in scripts and self._has_node_tool("npm"):
             return ["npm", "run", "build"]
-        if has_tsconfig and shutil.which("npx") is not None:
+        if has_tsconfig and self._has_node_tool("npx"):
             return ["npx", "--no-install", "tsc", "--noEmit"]
         return None
 
@@ -155,12 +215,19 @@ class TypeScriptToolchainAdapter:
         build_argv = self._select_build_argv(ws_root, pkg)
 
         logs: list[str] = []
-        structured: dict[str, Any] = {"toolchain": self.toolchain_id}
+        structured: dict[str, Any] = {
+            "toolchain": self.toolchain_id,
+            "docker_mode": self._docker_active(),
+        }
         exit_code = 0
         passed = True
 
         if build_argv is not None:
-            res = workspace.run_argv(build_argv, env_overrides=_NON_INTERACTIVE_ENV)
+            res = workspace.run_argv(
+                self._wrap_argv(ws_root, build_argv),
+                timeout_seconds=180,
+                env_overrides=_NON_INTERACTIVE_ENV,
+            )
             logs.append(f"$ {res.command}\nEXIT={res.exit_code}\n{res.stdout}\n{res.stderr}".strip())
             structured.update(
                 {
@@ -255,7 +322,7 @@ class TypeScriptToolchainAdapter:
             argv = [local_jest, "--ci"]
             if pass_filter:
                 argv.append(rel_target)
-        elif "test" in scripts and shutil.which("npm") is not None:
+        elif "test" in scripts and self._has_node_tool("npm"):
             argv = ["npm", "test"]
             if pass_filter:
                 argv.extend(["--", rel_target])
@@ -272,7 +339,11 @@ class TypeScriptToolchainAdapter:
                 structured={"toolchain": self.toolchain_id, "passed": False},
             )
 
-        res = workspace.run_argv(argv, env_overrides=_NON_INTERACTIVE_ENV)
+        res = workspace.run_argv(
+            self._wrap_argv(ws_root, argv),
+            timeout_seconds=180,
+            env_overrides=_NON_INTERACTIVE_ENV,
+        )
         raw_out = f"$ {res.command}\nEXIT={res.exit_code}\n{res.stdout}\n{res.stderr}\n"
         passed = res.exit_code == 0
         return ToolchainExecutionOutcome(
@@ -284,6 +355,7 @@ class TypeScriptToolchainAdapter:
             artifact_name="typescript_unit_tests.log",
             structured={
                 "toolchain": self.toolchain_id,
+                "docker_mode": self._docker_active(),
                 "passed": passed,
                 "command": res.command,
                 "stdout": res.stdout[:4000],
@@ -303,11 +375,15 @@ class TypeScriptToolchainAdapter:
             argv = [local_eslint, "."]
         elif has_eslint and shutil.which("eslint") is not None:
             argv = ["eslint", "."]
-        elif "lint" in scripts and shutil.which("npm") is not None:
+        elif "lint" in scripts and self._has_node_tool("npm"):
             argv = ["npm", "run", "lint"]
 
         if argv is not None:
-            res = workspace.run_argv(argv, env_overrides=_NON_INTERACTIVE_ENV)
+            res = workspace.run_argv(
+                self._wrap_argv(ws_root, argv),
+                timeout_seconds=180,
+                env_overrides=_NON_INTERACTIVE_ENV,
+            )
             raw_out = f"$ {res.command}\nEXIT={res.exit_code}\n{res.stdout}\n{res.stderr}\n"
             passed = res.exit_code == 0
             return ToolchainExecutionOutcome(
@@ -319,6 +395,7 @@ class TypeScriptToolchainAdapter:
                 artifact_name="typescript_static_analysis.log",
                 structured={
                     "toolchain": self.toolchain_id,
+                    "docker_mode": self._docker_active(),
                     "passed": passed,
                     "command": res.command,
                     "stdout": res.stdout[:4000],

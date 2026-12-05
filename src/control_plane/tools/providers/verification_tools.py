@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+import urllib.error
+import urllib.request
 from typing import Any
 
 from control_plane.domain.enums import AgentProfileName, Capability
@@ -66,9 +68,18 @@ class PlaywrightBrowserToolProvider:
 
 
 class HttpSmokeToolProvider:
-    def __init__(self, *, healthy: bool = True, check_passes: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        healthy: bool = True,
+        check_passes: bool = True,
+        live_http: bool = False,
+        timeout_seconds: int = 10,
+    ) -> None:
         self._healthy = healthy
         self._check_passes = check_passes
+        self._live_http = live_http
+        self._timeout_seconds = timeout_seconds
 
     def provider_id(self) -> str:
         return "http_smoke"
@@ -99,7 +110,36 @@ class HttpSmokeToolProvider:
         context: ToolExecutionContext,
     ) -> ToolResult:
         start = time.monotonic()
-        endpoint = typed_input.get("endpoint", "http://127.0.0.1:8080/healthz")
+        endpoint = str(typed_input.get("endpoint", "http://127.0.0.1:8080/healthz"))
+        if self._live_http:
+            try:
+                req = urllib.request.Request(endpoint, method="GET")
+                with urllib.request.urlopen(req, timeout=self._timeout_seconds) as resp:
+                    status_code = int(getattr(resp, "status", 200))
+                    body = resp.read()
+                passed = 200 <= status_code < 400
+                return ToolResult(
+                    tool=tool_name,
+                    status="ok" if passed else "error",
+                    http_status=status_code,
+                    duration_ms=int((time.monotonic() - start) * 1000),
+                    summary=f"Live HTTP healthcheck {endpoint}: {status_code} ({len(body)} bytes)",
+                    structured={
+                        "endpoint": endpoint,
+                        "passed": passed,
+                        "http_status": status_code,
+                        "bytes": len(body),
+                    },
+                )
+            except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                return ToolResult(
+                    tool=tool_name,
+                    status="error",
+                    http_status=503,
+                    duration_ms=int((time.monotonic() - start) * 1000),
+                    summary=f"Live HTTP healthcheck {endpoint} FAILED: {exc}",
+                    structured={"endpoint": endpoint, "passed": False, "error": str(exc)},
+                )
         return ToolResult(
             tool=tool_name,
             status="ok" if self._check_passes else "error",

@@ -105,9 +105,27 @@ def _build_role_instruction(
     if profile == AgentProfileName.DEVELOPER:
         return (
             base
-            + f'Implement changes in the workspace, run run_build and run_unit_tests(target="{test_target}"), '
-            + "and run git_commit on the task branch. "
+            + 'Honor retrieved_knowledge (including any active Procedure/Lesson rules) and unresolved_findings. '
+            + 'Implement/update source, config, and test files via code_write, call install_dependencies if dependencies manifest exists, '
+            + f'run run_build and run_unit_tests(target="{test_target}") until all checks pass, and finish with git_commit on the task branch. '
             + 'Respond ONLY with valid JSON: {"summary": "<concise implementation summary>"}.'
+        )
+    if profile == AgentProfileName.DEPLOYMENT:
+        action = str(context_pack.extra.get("deploy_action", "deploy"))
+        env = str(context_pack.extra.get("environment", "staging"))
+        version = str(context_pack.extra.get("artifact_version", "0.1.0-rc1"))
+        return (
+            base
+            + f"Requested deploy_action={action!r}, environment={env!r}, artifact_version={version!r}. "
+            + "Invoke the matching tool (deploy_release / verify_target_version / rollback_release) with those exact arguments. "
+            + 'Respond ONLY with valid JSON: {"summary": "<concise deployment summary>"}.'
+        )
+    if profile == AgentProfileName.PRODUCTION_VERIFIER:
+        hc_url = str(context_pack.extra.get("healthcheck_url", "http://127.0.0.1:8080/healthz"))
+        return (
+            base
+            + f"You MUST run http_healthcheck(endpoint={hc_url!r}), browser_check(url={hc_url!r}), and query_metrics(). "
+            + 'Respond ONLY with valid JSON: {"summary": "<concise verification summary>"}.'
         )
     return base + 'Respond ONLY with valid JSON: {"summary": "<concise summary>"}.'
 
@@ -340,11 +358,12 @@ class ADKNativeRuntime:
                 final_payload=final_payload,
             )
 
+        role_instruction = _build_role_instruction(profile, context_pack, test_target)
         agent = LlmAgent(
             name=f"cp_{profile.value}_agent",
             description=f"Control Plane {profile.value} runtime agent",
             model=model,
-            instruction=_build_role_instruction(profile, context_pack, test_target),
+            instruction=lambda _ctx, instr=role_instruction: instr,
             tools=adk_tools,
         )
         runner = Runner(
@@ -402,6 +421,18 @@ class ADKNativeRuntime:
                         for h in context_pack.retrieved_knowledge
                     ],
                     "simulated_impact": context_pack.simulated_impact[:10],
+                    "extra": {
+                        k: v
+                        for k, v in context_pack.extra.items()
+                        if k
+                        in {
+                            "deploy_action",
+                            "environment",
+                            "artifact_version",
+                            "healthcheck_url",
+                            "test_target",
+                        }
+                    },
                 }
             )
         async for event in runner.run_async(
@@ -672,13 +703,20 @@ class ADKNativeRuntime:
         findings: list[FindingItem] = []
         memory_candidates: list[MemoryCandidate] = []
         verdict = Verdict.PASS
+        latest_test_passed: bool | None = None
+        latest_build_passed: bool | None = None
 
         for tr in tool_results:
             if tr.tool == "code_write" and tr.status == "ok":
                 path = tr.structured.get("path")
                 if path:
-                    changed_files.append(path)
-                    if path.startswith("tests/") or "test_" in path:
+                    if path not in changed_files:
+                        changed_files.append(path)
+                    if (
+                        path.startswith(("tests/", "test/"))
+                        or "test_" in path
+                        or path.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"))
+                    ) and path not in dev_tests:
                         dev_tests.append(path)
             elif tr.tool == "git_commit" and tr.status == "ok":
                 sha = tr.structured.get("commit_sha")
@@ -686,18 +724,18 @@ class ADKNativeRuntime:
                     commits.append(sha)
             elif tr.tool == "run_unit_tests":
                 passed = bool(tr.structured.get("passed", tr.status == "ok"))
+                latest_test_passed = passed
                 qa_checks.append(
                     QACheckResult(
                         check_name="pytest",
                         verdict=Verdict.PASS if passed else Verdict.FAIL,
                         summary=tr.summary,
-                        command="pytest tests -v",
+                        command=str(tr.structured.get("command") or "pytest tests -v"),
                         exit_code=tr.exit_code,
                         artifact_refs=tr.artifact_refs,
                     )
                 )
                 if not passed:
-                    verdict = Verdict.FAIL
                     findings.append(
                         FindingItem(
                             finding_id=f"find-{ULID()}",
@@ -706,11 +744,13 @@ class ADKNativeRuntime:
                             evidence_artifact_ids=[r.artifact_id for r in tr.artifact_refs],
                         )
                     )
-            elif tr.tool == "run_static_analysis":
+            elif tr.tool in {"run_static_analysis", "run_build"}:
                 passed = bool(tr.structured.get("passed", tr.status == "ok"))
+                if tr.tool == "run_build":
+                    latest_build_passed = passed
                 qa_checks.append(
                     QACheckResult(
-                        check_name="static_analysis",
+                        check_name="static_analysis" if tr.tool == "run_static_analysis" else "run_build",
                         verdict=Verdict.PASS if passed else Verdict.FAIL,
                         summary=tr.summary,
                         exit_code=tr.exit_code,
@@ -723,7 +763,7 @@ class ADKNativeRuntime:
                         FindingItem(
                             finding_id=f"find-{ULID()}",
                             severity="error",
-                            summary=f"Static analysis failure: {tr.summary}",
+                            summary=f"Static/build analysis failure ({tr.tool}): {tr.summary}",
                             evidence_artifact_ids=[r.artifact_id for r in tr.artifact_refs],
                         )
                     )
@@ -771,6 +811,13 @@ class ADKNativeRuntime:
                         summary=str(tr.structured.get("active_version", "")),
                     )
                 )
+
+        if latest_test_passed is False or (profile == AgentProfileName.DEVELOPER and latest_build_passed is False):
+            verdict = Verdict.FAIL
+        elif profile == AgentProfileName.DEVELOPER and latest_test_passed is True and latest_build_passed is True:
+            # Final in-turn build & unit test succeeded after any intermediate iteration edits
+            findings = []
+            verdict = Verdict.PASS
 
         parsed_payload: dict[str, Any] = {}
         cleaned_text = _strip_json_fences(final_text)

@@ -74,7 +74,7 @@ class ProfileConfig(BaseModel):
     context_token_budget: int = 32000
     max_tool_calls: int = 25
     max_wall_time_seconds: int = 480
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.8-flash"
     reasoning_tier: Literal["high", "standard"] = "standard"
 
 
