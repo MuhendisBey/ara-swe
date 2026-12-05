@@ -106,16 +106,16 @@ stateDiagram-v2
 
 | Profile | Default `llm_model` | Reasoning Tier | Token Budget | `required_capabilities` | `ordered_candidates` | `can_spawn` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `supervisor` | *(orchestrator)* | — | — | — | — | Dispatches all lifecycle roles |
-| `developer` | `gemini-2.5-pro` | `high` | `60000` | `code_read`, `code_write`, `shell`, `git`, `build`, `unit_test` | `antigravity`, `copilot`, `claude_code`, `codex`, `adk_native` | `repository_explorer`, `debugger`, `test_explorer`, `api_specialist` |
-| `qa` | `gemini-2.5-flash` | `standard` | `32000` | `shell`, `build`, `unit_test`, `static_analysis` | `adk_native`, `antigravity`, `copilot`, `claude_code` | `[]` |
-| `reviewer` | `gemini-2.5-pro` | `high` | `32000` | `code_read`, `git_diff` | `adk_native`, `claude_code`, `copilot`, `antigravity` | `[]` |
-| `deployment` | `gemini-2.5-flash` | `standard` | `24000` | `deployment`, `shell` | `adk_native`, `configured_external` | `[]` |
-| `production_verifier` | `gemini-2.5-flash` | `standard` | `24000` | `http`, `browser`, `observability` | `antigravity`, `adk_native` | `[]` |
-| `repository_explorer` | `gemini-2.5-flash` | `standard` | `16000` | `code_read` | `adk_native`, `antigravity`, `claude_code` | `[]` |
-| `debugger` | `gemini-2.5-pro` | `high` | `20000` | `code_read`, `shell`, `unit_test` | `adk_native`, `antigravity`, `claude_code` | `[]` |
-| `test_explorer` | `gemini-2.5-flash` | `standard` | `16000` | `code_read`, `unit_test` | `adk_native`, `antigravity` | `[]` |
-| `api_specialist` | `gemini-2.5-flash` | `standard` | `16000` | `code_read` | `adk_native`, `antigravity` | `[]` |
+| `supervisor` | `gemini-4-carbon` | `high` | *(orchestrator)* | — | — | Dispatches all lifecycle roles |
+| `developer` | `gemini-4-hydrogen` | `high` | `60000` | `code_read`, `code_write`, `shell`, `git`, `build`, `unit_test` | `antigravity`, `copilot`, `claude_code`, `codex`, `adk_native` | `repository_explorer`, `debugger`, `test_explorer`, `api_specialist` |
+| `qa` | `gemini-3.8-flash` | `standard` | `32000` | `shell`, `build`, `unit_test`, `static_analysis` | `adk_native`, `antigravity`, `copilot`, `claude_code` | `[]` |
+| `reviewer` | `gemini-4-carbon` | `high` | `32000` | `code_read`, `git_diff` | `adk_native`, `claude_code`, `copilot`, `antigravity` | `[]` |
+| `deployment` | `gemini-3.8-flash` | `standard` | `24000` | `deployment`, `shell` | `adk_native`, `configured_external` | `[]` |
+| `production_verifier` | `gemini-3.8-flash` | `standard` | `24000` | `http`, `browser`, `observability` | `antigravity`, `adk_native` | `[]` |
+| `repository_explorer` | `gemini-3.5-flash-lite` | `standard` | `16000` | `code_read` | `adk_native`, `antigravity`, `claude_code` | `[]` |
+| `debugger` | `gemini-4-hydrogen` | `high` | `20000` | `code_read`, `shell`, `unit_test` | `adk_native`, `antigravity`, `claude_code` | `[]` |
+| `test_explorer` | `gemini-3.5-flash-lite` | `standard` | `16000` | `code_read`, `unit_test` | `adk_native`, `antigravity` | `[]` |
+| `api_specialist` | `gemini-3.5-flash-lite` | `standard` | `16000` | `code_read` | `adk_native`, `antigravity` | `[]` |
 
 ---
 

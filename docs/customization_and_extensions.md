@@ -17,7 +17,7 @@ Each specialist profile is declared as a standalone YAML file validated by `Prof
 | `context_token_budget` | `int` | Triggers Control Plane compaction when context exceeds `compaction_trigger_ratio * context_token_budget` (default `0.80`) |
 | `max_tool_calls` | `int` | Maximum tool invocations per turn (`InvocationBudget`) |
 | `max_wall_time_seconds` | `int` | Per-invocation wall-clock ceiling |
-| `llm_model` | `str` | Per-profile Gemini model (defaults: `gemini-2.5-pro` for `developer`/`reviewer`/`debugger`; `gemini-2.5-flash` for others) |
+| `llm_model` | `str` | Per-profile Gemini model (defaults: `gemini-4-carbon` for `supervisor`/`reviewer`; `gemini-4-hydrogen` for `developer`/`debugger`; `gemini-3.8-flash` for `qa`/`deployment`/`production_verifier`; `gemini-3.5-flash-lite` for explorer/specialist profiles) |
 | `reasoning_tier` | `"high" \| "standard"` | Constrained by `max_concurrent_high_reasoning` in `runtime_policies.yaml` |
 
 ### Environment Variable Overrides (`ControlPlaneSettings`)
@@ -33,6 +33,7 @@ Each specialist profile is declared as a standalone YAML file validated by `Prof
 | `POSTGRES_DSN` | `postgresql://control_plane:control_plane_local_dev@127.0.0.1:5432/control_plane` | Operational PostgreSQL store DSN |
 | `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD` | `bolt://127.0.0.1:7687` / `neo4j` / `neo4j_local_dev` | Neo4j Knowledge Graph connection |
 | `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_SECURE` | `127.0.0.1:9000` / `control-plane-artifacts` / `false` | Object storage endpoint |
+| `CONTROL_PLANE_DOCKER_TOOLCHAIN` | `"false"` | Set `"true"` to execute TypeScript/Node toolchains (`npm`/`tsc`/`vite`/`vitest`) inside `node:20-bookworm-slim` instead of host binaries |
 
 ---
 

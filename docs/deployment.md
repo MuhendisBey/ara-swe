@@ -57,8 +57,9 @@ To run agents against real Gemini models (using per-profile `llm_model` values f
 ```bash
 export GEMINI_API_KEY="YOUR_API_KEY_HERE"
 export CONTROL_PLANE_LLM_MODE="gemini"
+export CONTROL_PLANE_DOCKER_TOOLCHAIN="true"
 # Optional global override for all profiles:
-# export CONTROL_PLANE_LLM_MODEL="gemini-2.5-flash"
+# export CONTROL_PLANE_LLM_MODEL="gemini-3.8-flash"
 
 control-plane/.venv/bin/python control-plane/scripts/run_i8_vertical_slice.py \
   --llm-mode gemini \
