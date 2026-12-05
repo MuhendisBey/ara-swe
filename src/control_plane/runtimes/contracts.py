@@ -111,6 +111,8 @@ class AgentResult(BaseModel):
     tokens_used: int = Field(ge=0, default=0)
     tool_calls_used: int = Field(ge=0, default=0)
     duration_ms: int = Field(ge=0, default=0)
+    model_used: str | None = None
+    model_escalated: bool = False
 
 
 class CancelResult(BaseModel):

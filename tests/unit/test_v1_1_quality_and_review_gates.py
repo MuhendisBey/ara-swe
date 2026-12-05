@@ -332,3 +332,38 @@ gates:
         f.file_path == "src/svc/handler.py" and f.line == 2 and "[no-eval]" in f.summary
         for f in qa_res.findings
     )
+
+
+def test_agent_result_records_model_used_and_escalation() -> None:
+    res = ADKNativeRuntime._synthesize_agent_result(
+        invocation_id="inv-mod",
+        session_id="sess-mod",
+        profile=AgentProfileName.DEVELOPER,
+        resume_mode=ResumeMode.COLD,
+        context_pack=_reviewer_ctx(),
+        tool_results=[],
+        artifact_refs=[],
+        final_text='{"summary": "Done"}',
+        tokens_used=42,
+        duration_ms=7,
+        is_live_llm=True,
+        model_used="gemini-4-carbon",
+        model_escalated=True,
+    )
+    assert res.model_used == "gemini-4-carbon"
+    assert res.model_escalated is True
+
+    default_res = ADKNativeRuntime._synthesize_agent_result(
+        invocation_id="inv-def",
+        session_id="sess-def",
+        profile=AgentProfileName.DEVELOPER,
+        resume_mode=ResumeMode.COLD,
+        context_pack=_reviewer_ctx(),
+        tool_results=[],
+        artifact_refs=[],
+        final_text='{"summary": "Done"}',
+        tokens_used=10,
+        duration_ms=2,
+    )
+    assert default_res.model_used is None
+    assert default_res.model_escalated is False

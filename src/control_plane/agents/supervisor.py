@@ -406,7 +406,12 @@ class Supervisor:
                             state,
                             target_state=WorkflowState.FAILED,
                             event_type="DEVELOPER_MAX_ATTEMPTS_EXCEEDED",
-                            payload={"findings": [f.summary for f in dev_result.findings]},
+                            payload={
+                                "profile": dev_result.profile.value,
+                                "model_used": dev_result.model_used,
+                                "model_escalated": dev_result.model_escalated,
+                                "findings": [f.summary for f in dev_result.findings],
+                            },
                             mutate=lambda s, dr=dev_result: self._apply_developer_result(s, dr),
                             outbox_topic="task.transitioned",
                         )
@@ -417,7 +422,12 @@ class Supervisor:
                         state,
                         target_state=WorkflowState.IMPLEMENTING,
                         event_type="DEVELOPER_TESTS_FAILED",
-                        payload={"findings": [f.summary for f in dev_result.findings]},
+                        payload={
+                            "profile": dev_result.profile.value,
+                            "model_used": dev_result.model_used,
+                            "model_escalated": dev_result.model_escalated,
+                            "findings": [f.summary for f in dev_result.findings],
+                        },
                         mutate=lambda s, dr=dev_result: self._apply_developer_failure(s, dr),
                         checkpoint_next_profile=AgentProfileName.DEVELOPER,
                     )
@@ -429,7 +439,10 @@ class Supervisor:
                     target_state=WorkflowState.IMPLEMENTED,
                     event_type="TASK_IMPLEMENTED",
                     payload={
+                        "profile": dev_result.profile.value,
                         "runtime_id": dev_result.runtime_id,
+                        "model_used": dev_result.model_used,
+                        "model_escalated": dev_result.model_escalated,
                         "changed_files": dev_result.changed_files,
                         "commits": dev_result.commits,
                     },
@@ -511,7 +524,12 @@ class Supervisor:
                         state,
                         target_state=WorkflowState.QA_FAILED,
                         event_type="QA_FAILED",
-                        payload={"findings": [f.summary for f in qa_result.findings]},
+                        payload={
+                            "profile": qa_result.profile.value,
+                            "model_used": qa_result.model_used,
+                            "model_escalated": qa_result.model_escalated,
+                            "findings": [f.summary for f in qa_result.findings],
+                        },
                         mutate=lambda s, qres=qa_result: self._apply_qa_result(
                             s, qres, increment_fail_counter=True
                         ),
@@ -557,7 +575,12 @@ class Supervisor:
                     state,
                     target_state=WorkflowState.REVIEWING,
                     event_type="QA_PASSED",
-                    payload={"checks": [c.check_name for c in qa_result.qa_checks]},
+                    payload={
+                        "profile": qa_result.profile.value,
+                        "model_used": qa_result.model_used,
+                        "model_escalated": qa_result.model_escalated,
+                        "checks": [c.check_name for c in qa_result.qa_checks],
+                    },
                     mutate=lambda s, qres=qa_result: self._apply_qa_result(s, qres),
                     extra_outbox=qa_outbox,
                     checkpoint_next_profile=AgentProfileName.REVIEWER,
@@ -625,7 +648,13 @@ class Supervisor:
                         state,
                         target_state=WorkflowState.APPROVED,
                         event_type="REVIEW_APPROVED",
-                        payload={"decision": rev_result.verdict.value, "summary": rev_result.summary},
+                        payload={
+                            "profile": rev_result.profile.value,
+                            "model_used": rev_result.model_used,
+                            "model_escalated": rev_result.model_escalated,
+                            "decision": rev_result.verdict.value,
+                            "summary": rev_result.summary,
+                        },
                         mutate=lambda s, rres=rev_result: self._apply_review_result(s, rres),
                         checkpoint_next_profile=AgentProfileName.DEPLOYMENT,
                         outbox_topic="task.transitioned",
@@ -638,7 +667,13 @@ class Supervisor:
                     state,
                     target_state=WorkflowState.CHANGES_REQUESTED,
                     event_type="REVIEW_CHANGES_REQUESTED",
-                    payload={"decision": rev_result.verdict.value, "summary": rev_result.summary},
+                    payload={
+                        "profile": rev_result.profile.value,
+                        "model_used": rev_result.model_used,
+                        "model_escalated": rev_result.model_escalated,
+                        "decision": rev_result.verdict.value,
+                        "summary": rev_result.summary,
+                    },
                     mutate=lambda s, rres=rev_result: self._apply_review_result(s, rres),
                     checkpoint_next_profile=AgentProfileName.DEVELOPER,
                 )

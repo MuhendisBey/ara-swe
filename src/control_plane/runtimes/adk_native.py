@@ -356,11 +356,18 @@ class ADKNativeRuntime:
                 or os.getenv("CONTROL_PLANE_GEMINI_MODEL")
                 or profile_cfg.llm_model
             )
+            resolved_model_name = str(model)
+            model_escalated = bool(
+                (os.getenv("CONTROL_PLANE_LLM_MODEL") or os.getenv("CONTROL_PLANE_GEMINI_MODEL"))
+                and resolved_model_name != profile_cfg.llm_model
+            )
         else:
             model = DeterministicADKLlm(
                 scripted_calls=scripted_calls,
                 final_payload=final_payload,
             )
+            resolved_model_name = str(getattr(model, "model", "deterministic-adk-v1"))
+            model_escalated = False
 
         role_instruction = _build_role_instruction(profile, context_pack, test_target)
         agent = LlmAgent(
@@ -464,6 +471,8 @@ class ADKNativeRuntime:
             tokens_used=tokens_used,
             duration_ms=duration_ms,
             is_live_llm=is_live_llm,
+            model_used=resolved_model_name,
+            model_escalated=model_escalated,
         )
 
     def _build_adk_tools(
@@ -699,6 +708,8 @@ class ADKNativeRuntime:
         tokens_used: int,
         duration_ms: int,
         is_live_llm: bool = False,
+        model_used: str | None = None,
+        model_escalated: bool = False,
     ) -> AgentResult:
         changed_files: list[str] = []
         commits: list[str] = []
@@ -1012,4 +1023,6 @@ class ADKNativeRuntime:
             tokens_used=tokens_used,
             tool_calls_used=len(tool_results),
             duration_ms=duration_ms,
+            model_used=model_used,
+            model_escalated=model_escalated,
         )
