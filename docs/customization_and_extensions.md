@@ -168,3 +168,13 @@ To connect a new programmatic runtime:
 - **MCP Servers (`config/mcp_servers.yaml`, `src/control_plane/tools/providers/mcp_bridge.py`):** Declare `stdio` or `http` MCP servers declaratively. Enabled servers are wrapped by `McpToolProvider` and automatically subject to `ToolRegistry` YAML Hard Ceiling denials, `idempotency_key` checks, and `>4KB` MinIO offloading.
 - **Declarative Niche CLIs (`<workspace>/deploy/targets.yaml`, `src/control_plane/tools/providers/declarative_deploy.py`):** Define per-environment `deploy`, `verify_version`, and `rollback` commands strictly as `argv` arrays (`shell=False`) using `${VAR}` placeholders resolved from a validated `LocalBindingManifest`. Unresolved placeholders raise `BindingValidationError`; timeouts or ambiguous exit codes return `DeploymentResultStatus.UNKNOWN` so `Supervisor` triggers `verify_target_version` before retrying.
 - **Living Neo4j Skills (`config/skills/*.yaml`, `src/control_plane/memory/skill_registry.py`):** Register reusable engineering/deploy workflows as versioned `Procedure` nodes (`MemoryType.PROCEDURE`) gated by `LocalBindingManifest` (`PARAMETER`, `TOOL_CAPABILITY`, `NEO4J_ENTITY`), attach execution `Lesson`s via `APPLIES_TO`, and track automation promotion (`skill_procedure -> deterministic_script -> ci_enforced`).
+
+---
+
+## 8. Declarative Quality Gates & Reviewer Traceability
+
+- **Repository Quality Gates (`.control-plane/quality_gates.yaml`, `src/control_plane/tools/quality_gates.py`):** Keep platform-specific or domain-specific static checks out of core Control Plane Python code by declaring rules inside the target repository:
+  - Supported rule kinds: `json_assert` (supports JSONC comments in `tsconfig.json`), `forbidden_regex`, `required_regex`, and `file_exists`.
+  - `ShellBuildTestToolProvider.run_static_analysis` automatically runs any detected `.control-plane/quality_gates.yaml` after the language toolchain linter/typechecker and emits exact `file_path:line` `FindingItem`s on failure.
+  - Ready-to-copy example for Tizen 6.5 / Chromium 85 targets: `config/quality_gates/tizen_chromium85.example.yaml`.
+- **Reviewer Criteria Traceability (`src/control_plane/runtimes/review_gates.py`):** In live LLM mode, Reviewer must output a `criteria_results` array (`[{"criterion": ..., "status": "PASS|FAIL", "evidence": "..."}]`) mapping every entry in `acceptance_criteria` to concrete file/test evidence (and rejecting missing boundary/negative edge-case unit tests). Omitted, incomplete, unevidenced, or failing criteria deterministically force `Verdict.CHANGES_REQUESTED`.

@@ -1,0 +1,48 @@
+# Example Declarative Quality Gates for Samsung Tizen 6.5 / Chromium 85 Web Apps.
+# Copy into a target repository as `.control-plane/quality_gates.yaml`.
+version: "1"
+gates:
+  - id: tsconfig-target-es2019
+    description: Tizen 6.5 (Chromium 85) requires ES2019 output without modern syntax leaks.
+    kind: json_assert
+    file: tsconfig.json
+    field: compilerOptions.target
+    equals: ES2019
+    case_insensitive: true
+    message: tsconfig.json compilerOptions.target must be ES2019 for Chromium 85 compatibility.
+
+  - id: tsconfig-strict-true
+    description: Enforce strict TypeScript checking on target apps.
+    kind: json_assert
+    file: tsconfig.json
+    field: compilerOptions.strict
+    equals: true
+    message: tsconfig.json compilerOptions.strict must be enabled (true).
+
+  - id: no-post-chromium85-js-apis
+    description: Disallow Array/String.prototype.at, Object.hasOwn, and structuredClone (post-Chromium 85).
+    kind: forbidden_regex
+    glob:
+      - "src/**/*.ts"
+      - "src/**/*.tsx"
+    pattern: "(?:\\.at\\(|Object\\.hasOwn\\(|structuredClone\\()"
+    ignore_line_comments: true
+    message: Post-Chromium 85 API detected (.at(), Object.hasOwn(), or structuredClone()); unsupported on Tizen 6.5.
+
+  - id: no-css-backdrop-filter
+    description: Disallow CSS backdrop-filter unsupported on Tizen 6.5 Chromium 85.
+    kind: forbidden_regex
+    glob: "src/**/*.css"
+    pattern: "backdrop-filter\\s*:"
+    ignore_case: true
+    ignore_line_comments: true
+    message: CSS backdrop-filter is unsupported on Tizen 6.5 Chromium 85; use opaque/solid backgrounds.
+
+  - id: no-module-script-in-dist
+    description: Ensure packaged dist/index.html loads classic script tags instead of type="module" over file://.
+    kind: forbidden_regex
+    glob: "dist/index.html"
+    if_exists: true
+    pattern: "type\\s*=\\s*[\"']module[\"']"
+    ignore_case: true
+    message: dist/index.html must not contain type="module" (blocked over file:// in Tizen WGT).

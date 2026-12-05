@@ -41,6 +41,7 @@ from control_plane.runtimes.contracts import (
     RuntimeCapabilities,
     RuntimeHealth,
 )
+from control_plane.runtimes.review_gates import evaluate_reviewer_criteria
 from control_plane.runtimes.session_metadata import RuntimeSessionRegistry, SessionRecord
 from control_plane.tools.contracts import ToolExecutionContext, ToolResult
 from control_plane.tools.registry import ToolRegistry
@@ -89,9 +90,12 @@ def _build_role_instruction(
     if profile == AgentProfileName.REVIEWER:
         return (
             base
-            + "You MUST run git_status and git_diff (and read changed files if helpful) before deciding. "
+            + "You MUST run git_status and git_diff (and read changed files and tests if helpful) before deciding. "
+            + "Evaluate EVERY entry in acceptance_criteria individually with concrete file/test evidence. "
+            + "You MUST return CHANGES_REQUESTED if any boundary or negative edge-case mentioned in acceptance_criteria lacks an explicit unit test. "
             + 'Respond ONLY with valid JSON (no prose outside JSON): '
             + '{"summary": "<concise review>", "verdict": "APPROVE" | "CHANGES_REQUESTED", '
+            + '"criteria_results": [{"criterion": "<acceptance criterion>", "status": "PASS" | "FAIL", "evidence": "<file/test reference>"}], '
             + '"findings": [{"severity": "blocker|error|warning", "summary": "...", "file_path": "..."}]}.'
         )
     if profile == AgentProfileName.QA:
@@ -767,6 +771,23 @@ class ADKNativeRuntime:
                             evidence_artifact_ids=[r.artifact_id for r in tr.artifact_refs],
                         )
                     )
+                    qg = tr.structured.get("quality_gates")
+                    if isinstance(qg, dict):
+                        for raw_v in qg.get("violations", []):
+                            if isinstance(raw_v, dict):
+                                file_path = raw_v.get("file_path")
+                                line_no = raw_v.get("line")
+                                loc = f"{file_path}:{line_no}" if file_path and line_no else (file_path or "<workspace>")
+                                findings.append(
+                                    FindingItem(
+                                        finding_id=f"find-{ULID()}",
+                                        severity=str(raw_v.get("severity", "error")),
+                                        summary=f"[{raw_v.get('rule_id', 'quality_gate')}] {loc} — {raw_v.get('message', 'Quality gate violation')}",
+                                        file_path=str(file_path) if file_path else None,
+                                        line=int(line_no) if isinstance(line_no, int) else None,
+                                        evidence_artifact_ids=[r.artifact_id for r in tr.artifact_refs],
+                                    )
+                                )
             elif tr.tool in {"http_healthcheck", "browser_check", "query_metrics"}:
                 passed = bool(tr.structured.get("passed", tr.status == "ok"))
                 qa_checks.append(
@@ -962,6 +983,15 @@ class ADKNativeRuntime:
                 )
             else:
                 verdict = Verdict.APPROVE
+
+            if is_live_llm and not on_protected and has_diff and context_pack.acceptance_criteria:
+                criteria_ok, criteria_findings = evaluate_reviewer_criteria(
+                    context_pack.acceptance_criteria,
+                    parsed_payload,
+                )
+                if not criteria_ok:
+                    verdict = Verdict.CHANGES_REQUESTED
+                    findings.extend(criteria_findings)
 
         return AgentResult(
             invocation_id=invocation_id,

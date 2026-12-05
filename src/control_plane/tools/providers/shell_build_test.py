@@ -10,6 +10,7 @@ from control_plane.domain.enums import AgentProfileName, Capability
 from control_plane.memory.contracts import ProviderHealth
 from control_plane.runtimes.contracts import CancelResult
 from control_plane.tools.contracts import ToolDefinition, ToolExecutionContext, ToolResult
+from control_plane.tools.quality_gates import evaluate_workspace_quality_gates
 from control_plane.tools.toolchains import (
     ToolchainExecutionOutcome,
     ToolchainRegistry,
@@ -164,6 +165,36 @@ class ShellBuildTestToolProvider:
                 outcome = adapter.unit_test(self._workspace, target=target)
             else:
                 outcome = adapter.static_analysis(self._workspace)
+                gate_report = evaluate_workspace_quality_gates(self._workspace)
+                if gate_report is not None:
+                    merged_passed = outcome.passed and gate_report.passed
+                    merged_exit = (
+                        outcome.exit_code
+                        if outcome.exit_code != 0
+                        else (0 if gate_report.passed else 1)
+                    )
+                    merged_summary = (
+                        outcome.summary
+                        if gate_report.passed
+                        else f"{outcome.summary}; {gate_report.summary}"
+                    )
+                    merged_raw = (
+                        f"{outcome.raw_output.rstrip()}\n\n"
+                        f"--- Declarative Quality Gates ({gate_report.loaded_from}) ---\n"
+                        f"{gate_report.raw_output}"
+                    )
+                    merged_structured = dict(outcome.structured)
+                    merged_structured["passed"] = merged_passed
+                    merged_structured["quality_gates"] = gate_report.model_dump(mode="json")
+                    outcome = ToolchainExecutionOutcome(
+                        passed=merged_passed,
+                        exit_code=merged_exit,
+                        duration_ms=outcome.duration_ms,
+                        summary=merged_summary,
+                        raw_output=merged_raw,
+                        artifact_name=outcome.artifact_name,
+                        structured=merged_structured,
+                    )
             return self._outcome_to_tool_result(
                 tool_name=tool_name,
                 outcome=outcome,
