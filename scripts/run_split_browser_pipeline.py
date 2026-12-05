@@ -897,7 +897,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-tokens",
         type=int,
-        default=1500000,
+        default=3500000,
         help="Per-task cumulative token budget passed to Supervisor.run_to_approval.",
     )
     parser.add_argument(
