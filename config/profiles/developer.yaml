@@ -18,7 +18,7 @@ can_spawn:
   - test_explorer
   - api_specialist
 context_token_budget: 60000
-max_tool_calls: 40
+max_tool_calls: 65
 max_wall_time_seconds: 480
 llm_model: "gemini-4-hydrogen"
 reasoning_tier: high

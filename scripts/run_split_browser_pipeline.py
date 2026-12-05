@@ -579,12 +579,40 @@ def _collect_neo4j_snapshot(driver: Any) -> dict[str, Any]:
             """
             MATCH (m)
             WHERE m.org = $org AND (m:Procedure OR m:Rule OR m:Lesson)
-            RETURN labels(m)[0] AS label, m.memory_id AS urn, m.status AS status, m.summary AS summary
+            RETURN labels(m)[0] AS label, coalesce(m.id, m.memory_id) AS urn, m.status AS status, m.summary AS summary
             ORDER BY label, urn
             """,
             org=ORG,
         ).data()
     return {"topology_counts": topo_counts, "knowledge_entries": memories}
+
+
+def _build_task_record(
+    *,
+    slice_spec: SliceSpec,
+    task_id: str,
+    state: Any,
+    telemetry: list[dict[str, Any]],
+    artifact_check: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "slice": slice_spec.index,
+        "task_id": task_id,
+        "title": slice_spec.title,
+        "workflow_state": state.execution.current_state.value,
+        "version": state.identity.version,
+        "branch_name": state.implementation.branch_name,
+        "changed_files": state.implementation.changed_files,
+        "commits": state.implementation.commits,
+        "qa_verdict": state.qa.verdict.value,
+        "review_decision": state.review.decision.value,
+        "tokens_used": state.budgets.tokens_used,
+        "tool_calls": state.budgets.tool_calls,
+        "telemetry": telemetry,
+        "artifacts": artifact_check,
+        "qa_findings": [f.model_dump(mode="json") for f in state.qa.findings],
+        "review_findings": [f.model_dump(mode="json") for f in state.review.findings],
+    }
 
 
 def _merge_branch_into_main(repo_dir: Path, branch_name: str, task_id: str) -> str:
@@ -657,12 +685,32 @@ async def run_pipeline(args: argparse.Namespace) -> int:
         if not args.skip_seed:
             seed_info = _seed_split_browser_knowledge(neo4j_provider, minio)
             report["seeding"] = seed_info
-            print(f"[SEED] Active Procedure={seed_info['procedure_urn']}")
+            print(f"[SEED] Active Procedure={seed_info['procedure_urn']}", flush=True)
 
         if args.only_task is not None:
             selected_slices = [s for s in SLICE_SPECS if s.index == args.only_task]
         else:
             selected_slices = [s for s in SLICE_SPECS if s.index >= args.from_task]
+            # Backfill prior slices already recorded in PostgreSQL when resuming via --from-task > 1
+            for prior_spec in [s for s in SLICE_SPECS if s.index < args.from_task]:
+                prior_task_id = (
+                    f"{prior_spec.base_task_id}-{args.run_suffix}"
+                    if args.run_suffix
+                    else prior_spec.base_task_id
+                )
+                prior_state = pg.get_task(prior_task_id)
+                if prior_state is not None:
+                    prior_tel = _query_task_telemetry(pg, prior_task_id)
+                    prior_art = _verify_artifacts(minio, prior_state.artifacts.refs)
+                    report["tasks"].append(
+                        _build_task_record(
+                            slice_spec=prior_spec,
+                            task_id=prior_task_id,
+                            state=prior_state,
+                            telemetry=prior_tel,
+                            artifact_check=prior_art,
+                        )
+                    )
 
         supervisor = Supervisor(
             pg_store=pg,
@@ -677,7 +725,7 @@ async def run_pipeline(args: argparse.Namespace) -> int:
                 if args.run_suffix
                 else slice_spec.base_task_id
             )
-            print(f"\n=== [{slice_spec.index}/5] {task_id}: {slice_spec.title} ===")
+            print(f"\n=== [{slice_spec.index}/5] {task_id}: {slice_spec.title} ===", flush=True)
 
             pre_impact: list[dict[str, Any]] | None = None
             if slice_spec.index == 5:
@@ -702,7 +750,7 @@ async def run_pipeline(args: argparse.Namespace) -> int:
                     )
                 )
                 pre_impact = impact_resp.simulated_impacts
-                print(f"[WHAT-IF] Task 5 pre-flight SIMULATED_IMPACT count={len(pre_impact)}")
+                print(f"[WHAT-IF] Task 5 pre-flight SIMULATED_IMPACT count={len(pre_impact)}", flush=True)
 
             request = TaskRequest(
                 objective=slice_spec.objective,
@@ -729,24 +777,13 @@ async def run_pipeline(args: argparse.Namespace) -> int:
             telemetry = _query_task_telemetry(pg, task_id)
             artifact_check = _verify_artifacts(minio, state.artifacts.refs)
 
-            task_record: dict[str, Any] = {
-                "slice": slice_spec.index,
-                "task_id": task_id,
-                "title": slice_spec.title,
-                "workflow_state": state.execution.current_state.value,
-                "version": state.identity.version,
-                "branch_name": state.implementation.branch_name,
-                "changed_files": state.implementation.changed_files,
-                "commits": state.implementation.commits,
-                "qa_verdict": state.qa.verdict.value,
-                "review_decision": state.review.decision.value,
-                "tokens_used": state.budgets.tokens_used,
-                "tool_calls": state.budgets.tool_calls,
-                "telemetry": telemetry,
-                "artifacts": artifact_check,
-                "qa_findings": [f.model_dump(mode="json") for f in state.qa.findings],
-                "review_findings": [f.model_dump(mode="json") for f in state.review.findings],
-            }
+            task_record = _build_task_record(
+                slice_spec=slice_spec,
+                task_id=task_id,
+                state=state,
+                telemetry=telemetry,
+                artifact_check=artifact_check,
+            )
 
             if state.execution.current_state != WorkflowState.APPROVED:
                 last_events = _query_task_events(pg, task_id, limit=5)
@@ -791,7 +828,8 @@ async def run_pipeline(args: argparse.Namespace) -> int:
                 }
                 print(
                     f"[MERGE+SYNC] main={merge_sha[:10]} nodes={topo_summary.nodes_upserted} "
-                    f"edges={topo_summary.edges_upserted}"
+                    f"edges={topo_summary.edges_upserted}",
+                    flush=True,
                 )
 
             if slice_spec.index == 5:
@@ -805,7 +843,7 @@ async def run_pipeline(args: argparse.Namespace) -> int:
         report["status"] = "COMPLETED"
         report["finished_at"] = datetime.now(UTC).isoformat()
         _write_report(report_path, report)
-        print(f"\n[DONE] Consolidated report written to {report_path}")
+        print(f"\n[DONE] Consolidated report written to {report_path}", flush=True)
         return 0
     finally:
         driver.close()
