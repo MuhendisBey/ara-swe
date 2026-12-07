@@ -21,7 +21,11 @@ from control_plane.memory.builtin_contracts import (
     BUILTIN_QUALITY_GATES_EXAMPLE_YAML,
     match_builtin_contract_hits,
 )
-from control_plane.runtimes.adk_native import ADKNativeRuntime, compact_adk_llm_request
+from control_plane.runtimes.adk_native import (
+    ADKNativeRuntime,
+    _build_role_instruction,
+    compact_adk_llm_request,
+)
 from control_plane.runtimes.contracts import ContextPack
 from control_plane.tools.contracts import ToolExecutionContext
 from control_plane.tools.policy import ToolPolicyEngine
@@ -329,3 +333,37 @@ async def test_adk_budget_warning_triggered_at_85_percent(tmp_path) -> None:
     assert len(captured_returns) == 10
     assert len(seen_warnings) >= 2
     assert "remaining" in seen_warnings[-1]
+
+
+def test_code_read_wide_block_guidance_in_tool_and_role_instructions(tmp_path) -> None:
+    ws = LocalBranchWorkspace(tmp_path / "guide-repo", task_id="v12-guide", bootstrap_if_empty=True)
+    fs_provider = FilesystemToolProvider(ws)
+    fs_code_read = next(t for t in fs_provider.tool_definitions(AgentProfileName.DEVELOPER) if t.name == "code_read")
+    assert "150-300" in fs_code_read.description
+
+    reg = ToolRegistry(ToolPolicyEngine())
+    reg.register_provider(fs_provider)
+    rt = ADKNativeRuntime(reg, llm_mode="deterministic")
+    adk_tools = rt._build_adk_tools(AgentProfileName.DEVELOPER, lambda _n, _p: {"status": "ok"})
+    adk_code_read = next(t for t in adk_tools if t.name == "code_read")
+    adk_desc = getattr(adk_code_read, "description", "") or getattr(getattr(adk_code_read, "func", None), "__doc__", "")
+    assert "150-300" in adk_desc
+
+    base_ctx = ContextPack(
+        task_id="v12-guide",
+        correlation_id="corr-guide",
+        target_profile=AgentProfileName.DEVELOPER,
+        workflow_state=TaskState(
+            identity=TaskIdentity(task_id="v12-guide", correlation_id="corr-guide"),
+            request=TaskRequest(
+                objective="Check guidance",
+                repository_ref=RepositoryRef(repo_name="guide-repo", repo_path=str(tmp_path / "guide-repo")),
+            ),
+        ).execution.current_state,
+        objective="Check guidance",
+        repository_path=str(tmp_path / "guide-repo"),
+        branch_name=ws.info().branch_name,
+    )
+    for prof in (AgentProfileName.DEVELOPER, AgentProfileName.REVIEWER, AgentProfileName.PLANNER):
+        instr = _build_role_instruction(prof, base_ctx.model_copy(update={"target_profile": prof}), "tests")
+        assert "150-300" in instr, f"Missing 150-300 guidance in {prof.value}"

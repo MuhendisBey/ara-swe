@@ -40,8 +40,8 @@ class ArtifactReadToolProvider:
                 canonical_name="read_artifact",
                 capability=Capability.CODE_READ,
                 description=(
-                    "Read a bounded line window of an allowlisted MinIO s3:// artifact URI "
-                    "(for progressive SKILL.md disclosure or inspecting compacted tool logs)."
+                    "Read up to 200 lines of an allowlisted MinIO s3:// artifact URI "
+                    "(omit start_line/end_line or request wide 150-200 line blocks per call for SKILL.md or compacted logs)."
                 ),
                 mutating=False,
                 self_bounded_output=True,

@@ -44,7 +44,10 @@ class FilesystemToolProvider:
                 name="code_read",
                 canonical_name="code_read",
                 capability=Capability.CODE_READ,
-                description="Read a bounded line window of a file inside the isolated ExecutionWorkspace.",
+                description=(
+                    "Read up to 300 lines of a file inside the isolated ExecutionWorkspace. "
+                    "Omit start_line/end_line to read lines 1-300 in one call, or request wide 150-300 line blocks instead of repeated small chunks."
+                ),
                 mutating=False,
                 self_bounded_output=True,
             ),

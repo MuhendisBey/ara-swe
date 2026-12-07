@@ -209,7 +209,7 @@ def _build_role_instruction(
     if profile == AgentProfileName.REVIEWER:
         return (
             base
-            + "You MUST run git_status and git_diff (and read changed files and tests if helpful) before deciding. "
+            + "You MUST run git_status and git_diff (and when reading changed files/tests with code_read, omit line bounds for files <= 300 lines or request wide 150-300 line blocks per call) before deciding. "
             + "Evaluate EVERY entry in acceptance_criteria individually with concrete file/test evidence. "
             + "You MUST return CHANGES_REQUESTED if any boundary or negative edge-case mentioned in acceptance_criteria lacks an explicit unit test. "
             + 'Respond ONLY with valid JSON (no prose outside JSON): '
@@ -235,7 +235,7 @@ def _build_role_instruction(
             base
             + retry_hint
             + "Honor retrieved_knowledge (including any active Procedure/Lesson rules and built-in config contracts; call read_artifact if an artifact URI or SKILL.md detail is needed). "
-            + "Use code_read(path, start_line, end_line) for targeted file reads, code_search to locate symbols/usages without shell grep/sed loops, and code_edit for surgical edits (or code_write for new files). "
+            + "Use code_read(path) without line bounds for files <= 300 lines or request wide 150-300 line blocks in a single call (avoid repeated small-chunk reads), code_search to locate symbols/usages without shell grep/sed loops, and code_edit for surgical edits (or code_write for new files). "
             + "Call install_dependencies if a dependencies manifest exists, "
             + f'run run_build and run_unit_tests(target="{test_target}") until all checks pass, and finish with git_commit on the task branch. '
             + 'Respond ONLY with valid JSON: {"summary": "<concise implementation summary>"}.'
@@ -253,7 +253,7 @@ def _build_role_instruction(
     if profile == AgentProfileName.PLANNER:
         return (
             base
-            + "You have read-only workspace inspection tools (list_files, code_read, code_search). Inspect existing_files if present. "
+            + "You have read-only workspace inspection tools (list_files, code_read, code_search; when calling code_read, omit line bounds or request wide 150-300 line blocks per call). Inspect existing_files if present. "
             + "1. Extract invariant architectural, security, compatibility, and coding-standard constraints into `extracted_rules`. "
             + "2. If the repository is greenfield or requests a multi-component system, decompose into 3 to 6 topologically ordered vertical slices (each <= 5 estimated_files, independently buildable & testable, zero overlapping estimated_files between parallel slices; include `.control-plane/quality_gates.yaml` in slice-1 when strict static/compatibility rules apply and `deploy/targets.yaml` when deployment targets are requested). "
             + "If the repository already exists and the prompt is a scoped follow-up feature/fix/packaging change, produce a single 1-slice plan. "
@@ -677,7 +677,7 @@ class ADKNativeRuntime:
                 start_line: int | None = None,
                 end_line: int | None = None,
             ) -> dict[str, Any]:
-                """Read a bounded line window of a file inside the isolated ExecutionWorkspace (default max 300 lines)."""
+                """Read up to 300 lines of a file inside the isolated ExecutionWorkspace. Omit start_line/end_line to read lines 1-300 in one call, or request wide 150-300 line blocks per call (avoid repeated small-chunk reads)."""
                 payload: dict[str, Any] = {"path": path}
                 if start_line is not None:
                     payload["start_line"] = start_line
@@ -735,7 +735,7 @@ class ADKNativeRuntime:
                 start_line: int | None = None,
                 end_line: int | None = None,
             ) -> dict[str, Any]:
-                """Read a bounded line window from an allowlisted s3:// artifact URI (SKILL.md or offloaded logs)."""
+                """Read up to 200 lines from an allowlisted s3:// artifact URI (SKILL.md or offloaded logs). Omit start_line/end_line or request wide 150-200 line blocks per call."""
                 payload: dict[str, Any] = {"uri": uri}
                 if start_line is not None:
                     payload["start_line"] = start_line
