@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from typing import Any
 
 from control_plane.artifacts.object_store import MinioArtifactStore
@@ -126,8 +127,24 @@ class ShellBuildTestToolProvider:
         artifact_refs: list[ArtifactRef] = []
 
         if tool_name == "run_shell":
-            cmd = typed_input["command"]
-            res = self._workspace.run_command(cmd)
+            cmd = str(typed_input.get("command") or typed_input.get("input") or "").strip()
+            if not cmd:
+                return ToolResult(
+                    tool=tool_name,
+                    status="error",
+                    exit_code=2,
+                    summary="Missing non-empty 'command' argument for run_shell",
+                )
+            try:
+                res = self._workspace.run_command(cmd)
+            except subprocess.TimeoutExpired as exc:
+                return ToolResult(
+                    tool=tool_name,
+                    status="error",
+                    exit_code=124,
+                    retryable=True,
+                    summary=f"Shell command timed out after {exc.timeout}s: {cmd[:120]}",
+                )
             raw_out = f"$ {cmd}\nEXIT={res.exit_code}\n--- STDOUT ---\n{res.stdout}\n--- STDERR ---\n{res.stderr}\n"
             if self._artifacts is not None:
                 artifact_refs.append(

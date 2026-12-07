@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import stat
 from pathlib import Path
 
@@ -19,6 +20,10 @@ from control_plane.domain import (
     RepositoryRef,
     WorkspaceSecurityError,
 )
+from control_plane.domain.enums import WorkflowState
+from control_plane.domain.messages import InvocationBudget
+from control_plane.runtimes.adk_native import ADKNativeRuntime, DeterministicADKLlm
+from control_plane.runtimes.contracts import ContextPack
 from control_plane.security import (
     extract_and_scrub_bindings,
     is_private_rfc1918_ipv4,
@@ -30,6 +35,7 @@ from control_plane.tools.providers.filesystem import FilesystemToolProvider
 from control_plane.tools.providers.git_tools import GitToolProvider
 from control_plane.tools.providers.shell_build_test import ShellBuildTestToolProvider
 from control_plane.tools.registry import ToolRegistry
+from control_plane.tools.workspace import LocalBranchWorkspace
 
 
 def _dyn_ip(*octets: int) -> str:
@@ -275,3 +281,52 @@ def test_cli_help_and_missing_api_key_fail_fast(
     rc = main(["run", "--repo-dir", str(tmp_path), "--prompt", "hi"])
     assert rc == 2
     assert "GEMINI_API_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_workspace_run_shell_devnull_and_adk_error_resilience(tmp_path: Path) -> None:
+    ws = LocalBranchWorkspace(tmp_path / "shell-resilience", task_id="devnull-test", bootstrap_if_empty=True)
+    # Without stdin=DEVNULL, reading from stdin blocks until 120s timeout
+    res = ws.run_command("sed -n '1p'", timeout_seconds=5)
+    assert res.exit_code == 0
+    assert res.duration_ms < 2000
+
+    reg = ToolRegistry(ToolPolicyEngine())
+    reg.register_provider(FilesystemToolProvider(ws))
+    reg.register_provider(ShellBuildTestToolProvider(ws))
+    rt = ADKNativeRuntime(reg, llm_mode="deterministic")
+    tools = {t.name: t for t in rt._build_adk_tools(AgentProfileName.DEVELOPER, lambda k, p: {"tool": k, "p": p})}
+    assert "run_shell" in tools
+    assert list(inspect.signature(tools["run_shell"].func).parameters.keys()) == ["command"]
+
+    # Calling code_read on missing file should return structured error ToolResult instead of raising
+    llm = DeterministicADKLlm(
+        scripted_calls=[("code_read", {"path": "does-not-exist.txt"})],
+        final_payload={"summary": "Recovered gracefully"},
+    )
+    assert llm is not None
+    # Invoke through real _exec_tool resilience path via monkeypatched DeterministicADKLlm
+    orig_plan = rt._plan_deterministic_actions
+    rt._plan_deterministic_actions = lambda _p, _c: (
+        [("code_read", {"path": "does-not-exist.txt"}), ("run_shell", {"command": ""})],
+        {"summary": "Recovered cleanly"},
+    )
+    try:
+        ctx = ContextPack(
+            task_id="devnull-test",
+            correlation_id="corr-devnull",
+            target_profile=AgentProfileName.DEVELOPER,
+            workflow_state=WorkflowState.IMPLEMENTING,
+            objective="Test tool error resilience",
+            repository_path=str(tmp_path / "shell-resilience"),
+            branch_name=ws.info().branch_name,
+        )
+        agent_res = await rt.invoke(
+            AgentProfileName.DEVELOPER,
+            ctx,
+            InvocationBudget(max_tokens=10000, max_seconds=30, max_tool_calls=10),
+        )
+        assert agent_res.summary == "Recovered cleanly"
+        assert agent_res.tool_calls_used == 2
+    finally:
+        rt._plan_deterministic_actions = orig_plan

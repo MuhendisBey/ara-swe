@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -26,6 +27,7 @@ from control_plane.domain.enums import (
     RuntimeInvocationStatus,
     Verdict,
 )
+from control_plane.domain.errors import PolicyViolationError, WorkspaceSecurityError
 from control_plane.domain.messages import FindingItem, InvocationBudget, QACheckResult
 from control_plane.memory.contracts import (
     EvidenceRef,
@@ -355,7 +357,21 @@ class ADKNativeRuntime:
                 idempotency_key=f"{context_pack.task_id}:{invocation_id}:{tool_call_seq}",
                 workspace_branch=context_pack.branch_name,
             )
-            res = self._registry.execute(canonical_name, payload, ctx)
+            try:
+                res = self._registry.execute(canonical_name, payload, ctx)
+            except (
+                WorkspaceSecurityError,
+                PolicyViolationError,
+                subprocess.TimeoutExpired,
+                KeyError,
+                ValueError,
+            ) as exc:
+                res = ToolResult(
+                    tool=canonical_name,
+                    status="error",
+                    exit_code=1,
+                    summary=f"{type(exc).__name__}: {exc}",
+                )
             collected_results.append(res)
             collected_artifacts.extend(res.artifact_refs)
             return res.model_dump(mode="json")
@@ -547,6 +563,12 @@ class ADKNativeRuntime:
                 return exec_fn("run_build", {})
             tools.append(FunctionTool(run_build))
 
+        if "run_shell" in resolved:
+            def run_shell(command: str) -> dict[str, Any]:
+                """Run a non-interactive policy-checked shell command in the workspace (prefer code_read/code_write for file edits)."""
+                return exec_fn("run_shell", {"command": command})
+            tools.append(FunctionTool(run_shell))
+
         if "git_status" in resolved:
             def git_status() -> dict[str, Any]:
                 """Inspect git branch and HEAD commit."""
@@ -613,6 +635,7 @@ class ADKNativeRuntime:
             "run_unit_tests",
             "run_static_analysis",
             "run_build",
+            "run_shell",
             "git_status",
             "git_diff",
             "git_commit",
