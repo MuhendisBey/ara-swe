@@ -18,6 +18,13 @@ from control_plane.domain.enums import (
     Verdict,
     WorkflowState,
 )
+from control_plane.domain.epic import (
+    EpicExecutionReport,
+    EpicPlan,
+    ExtractedRule,
+    PlannedSlice,
+    SliceExecutionRecord,
+)
 from control_plane.domain.errors import (
     AmbiguousDeploymentError,
     ArtifactIntegrityError,
@@ -26,6 +33,7 @@ from control_plane.domain.errors import (
     CapabilityUnavailableError,
     ControlPlaneError,
     DelegationViolationError,
+    EpicPlanValidationError,
     InvalidStateTransitionError,
     MemoryGovernanceError,
     OptimisticConcurrencyError,
@@ -99,6 +107,10 @@ __all__ = [
     "ControlPlaneEvent",
     "DelegationViolationError",
     "DeploymentResultStatus",
+    "EpicExecutionReport",
+    "EpicPlan",
+    "EpicPlanValidationError",
+    "ExtractedRule",
     "FindingItem",
     "InvalidStateTransitionError",
     "InvocationBudget",
@@ -110,6 +122,7 @@ __all__ = [
     "OutboxRecord",
     "OutboxStatus",
     "ParsedUrn",
+    "PlannedSlice",
     "PolicyViolationError",
     "QACheckResult",
     "RelationshipType",
@@ -123,6 +136,7 @@ __all__ = [
     "ScopeLevel",
     "Shareability",
     "SingleWriterViolationError",
+    "SliceExecutionRecord",
     "TaskAudit",
     "TaskBudgets",
     "TaskDeployment",

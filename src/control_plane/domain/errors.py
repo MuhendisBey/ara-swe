@@ -59,3 +59,7 @@ class AmbiguousDeploymentError(ControlPlaneError):
 
 class ArtifactIntegrityError(ControlPlaneError):
     code = "ARTIFACT_INTEGRITY_ERROR"
+
+
+class EpicPlanValidationError(ControlPlaneError):
+    code = "EPIC_PLAN_INVALID"

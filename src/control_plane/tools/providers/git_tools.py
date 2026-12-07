@@ -33,6 +33,8 @@ class GitToolProvider:
         return {Capability.GIT, Capability.GIT_DIFF}
 
     def tool_definitions(self, profile: AgentProfileName) -> list[ToolDefinition]:
+        if profile == AgentProfileName.PLANNER:
+            return []
         defs = [
             ToolDefinition(
                 name="git_status",

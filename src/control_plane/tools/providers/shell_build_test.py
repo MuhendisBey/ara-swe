@@ -48,6 +48,8 @@ class ShellBuildTestToolProvider:
         }
 
     def tool_definitions(self, profile: AgentProfileName) -> list[ToolDefinition]:
+        if profile == AgentProfileName.PLANNER:
+            return []
         return [
             ToolDefinition(
                 name="run_shell",

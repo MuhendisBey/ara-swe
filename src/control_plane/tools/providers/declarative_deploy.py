@@ -48,6 +48,7 @@ class DeployTargetConfig(BaseModel):
     required_bindings: list[str] = Field(default_factory=list)
     ambiguous_exit_codes: list[int] = Field(default_factory=lambda: [124, 255])
     timeout_seconds: int = Field(ge=1, default=120)
+    healthcheck_url: str | None = None
     deploy: DeployCommandSpec
     verify_version: DeployCommandSpec
     rollback: DeployCommandSpec
@@ -140,6 +141,33 @@ class DeclarativeDeployProvider:
                 details={"environment": environment, "available": sorted(parsed.targets.keys())},
             )
         return target
+
+    def resolve_healthcheck_url(
+        self,
+        environment: str,
+        runtime_vars: dict[str, str] | None = None,
+    ) -> str | None:
+        """Resolve target healthcheck_url placeholders from validated bindings, or return None."""
+        target = self._load_target(environment)
+        if not target.healthcheck_url:
+            return None
+        merged_vars = {**self._bindings, **(runtime_vars or {})}
+        unresolved: list[str] = []
+
+        def _replace(match: re.Match[str]) -> str:
+            var_name = match.group(1)
+            if var_name not in merged_vars or not str(merged_vars[var_name]).strip():
+                unresolved.append(var_name)
+                return match.group(0)
+            return str(merged_vars[var_name])
+
+        resolved = _PLACEHOLDER_RE.sub(_replace, target.healthcheck_url)
+        if unresolved or _PLACEHOLDER_RE.search(resolved):
+            raise BindingValidationError(
+                f"Unresolved placeholder(s) {unresolved or _PLACEHOLDER_RE.findall(resolved)} in healthcheck_url",
+                details={"unresolved": unresolved, "environment": environment},
+            )
+        return resolved
 
     def _resolve_commands(
         self,

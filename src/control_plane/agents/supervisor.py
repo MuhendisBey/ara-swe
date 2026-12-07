@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from google.adk.sessions import InMemorySessionService
@@ -18,6 +20,7 @@ from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.config import load_profile_config, load_runtime_policies
 from control_plane.context.context_builder import ContextComposer
 from control_plane.context.portable_checkpoint import build_portable_checkpoint
+from control_plane.domain.bindings import LocalBindingManifest
 from control_plane.domain.enums import (
     AgentProfileName,
     DeploymentResultStatus,
@@ -33,9 +36,14 @@ from control_plane.domain.task_state import (
     ActiveInvocation,
     PlanStep,
     TaskBudgets,
+    TaskDeployment,
+    TaskExecution,
     TaskIdentity,
+    TaskImplementation,
     TaskPlan,
+    TaskQA,
     TaskRequest,
+    TaskReview,
     TaskState,
 )
 from control_plane.domain.urns import ScopeLevel, build_urn
@@ -67,6 +75,7 @@ from control_plane.runtimes.router import RuntimeRouter
 from control_plane.runtimes.session_metadata import RuntimeSessionRegistry
 from control_plane.tools.contracts import ToolProvider
 from control_plane.tools.policy import Neo4jPolicyRule, ToolPolicyEngine
+from control_plane.tools.providers.declarative_deploy import DeclarativeDeployProvider
 from control_plane.tools.providers.filesystem import FilesystemToolProvider
 from control_plane.tools.providers.git_tools import GitToolProvider
 from control_plane.tools.providers.shell_build_test import ShellBuildTestToolProvider
@@ -91,6 +100,8 @@ class Supervisor:
         neo4j_policies: list[Neo4jPolicyRule] | None = None,
         session_registry: RuntimeSessionRegistry | None = None,
         adk_session_service: InMemorySessionService | None = None,
+        enable_declarative_deploy: bool = False,
+        deploy_binding_manifest: LocalBindingManifest | dict[str, str] | None = None,
     ) -> None:
         self._pg = pg_store
         self._neo4j = neo4j_provider
@@ -101,6 +112,8 @@ class Supervisor:
         self._neo4j_policies = list(neo4j_policies or [])
         self._session_registry = session_registry or RuntimeSessionRegistry()
         self._adk_session_service = adk_session_service or InMemorySessionService()
+        self._enable_declarative_deploy = enable_declarative_deploy
+        self._deploy_binding_manifest = deploy_binding_manifest
         self._topology_sync = TopologySyncWorker(neo4j_provider)
         self._ingestion_worker = KnowledgeIngestionWorker(pg_store, neo4j_provider)
         self._composer = ContextComposer()
@@ -168,6 +181,14 @@ class Supervisor:
                 explicit_toolchain=toolchain,
             )
         )
+        if self._enable_declarative_deploy or self._deploy_binding_manifest is not None:
+            registry.register_provider(
+                DeclarativeDeployProvider(
+                    workspace,
+                    binding_manifest=self._deploy_binding_manifest,
+                    artifact_store=self._artifacts,
+                )
+            )
         for extra in self._extra_tool_providers + list(extra_providers or []):
             registry.register_provider(extra)
 
@@ -1063,6 +1084,20 @@ class Supervisor:
         ver_extra: dict[str, Any] = {}
         if "healthcheck_url" in state.request.metadata:
             ver_extra["healthcheck_url"] = state.request.metadata["healthcheck_url"]
+        elif _ws.resolve_path("deploy/targets.yaml").is_file() and (
+            self._enable_declarative_deploy or self._deploy_binding_manifest is not None
+        ):
+            decl = DeclarativeDeployProvider(
+                _ws,
+                binding_manifest=self._deploy_binding_manifest,
+                artifact_store=self._artifacts,
+            )
+            try:
+                resolved_hc = decl.resolve_healthcheck_url(environment)
+            except Exception:
+                resolved_hc = None
+            if resolved_hc:
+                ver_extra["healthcheck_url"] = resolved_hc
         ver_pack = self._composer.compose(
             task_state=state,
             target_profile=AgentProfileName.PRODUCTION_VERIFIER,
@@ -1121,6 +1156,79 @@ class Supervisor:
             )
         self._ingestion_worker.process_pending_batch()
         return state
+
+    async def run_standalone_deploy(
+        self,
+        request: TaskRequest,
+        *,
+        task_id: str | None = None,
+        artifact_version: str = "0.1.0",
+        environment: str = "staging",
+        auto_rollback: bool = True,
+    ) -> TaskState:
+        """Create an APPROVED release TaskState at HEAD and execute DEPLOYING -> DEPLOYED -> VERIFYING."""
+        tid = task_id or f"deploy-{ULID()}"
+        corr_id = f"corr-{ULID()}"
+        repo_path = Path(request.repository_ref.repo_path).resolve()
+        head_commits: list[str] = []
+        if (repo_path / ".git").exists():
+            proc = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                head_commits.append(proc.stdout.strip())
+
+        state = TaskState(
+            identity=TaskIdentity(task_id=tid, correlation_id=corr_id, version=1),
+            request=request,
+            execution=TaskExecution(current_state=WorkflowState.APPROVED),
+            implementation=TaskImplementation(
+                branch_name=f"agent/task-{tid}",
+                commits=head_commits,
+            ),
+            qa=TaskQA(verdict=Verdict.PASS),
+            review=TaskReview(decision=Verdict.APPROVE, iteration=1),
+            deployment=TaskDeployment(artifact_version=artifact_version, environment=environment),
+        )
+        evt = make_event(
+            task_id=tid,
+            correlation_id=corr_id,
+            event_type="RELEASE_TASK_APPROVED",
+            actor=self.WRITER_ID,
+            state_version=1,
+            payload={
+                "objective": request.objective,
+                "environment": environment,
+                "artifact_version": artifact_version,
+                "standalone": True,
+            },
+        )
+        state.audit.events.append(evt)
+        self._pg.create_task(
+            writer_id=self.WRITER_ID,
+            initial_state=state,
+            events=[evt],
+        )
+        try:
+            return await self.deploy_and_verify(
+                state,
+                artifact_version=artifact_version,
+                environment=environment,
+                auto_rollback=auto_rollback,
+            )
+        finally:
+            if (repo_path / ".git").exists():
+                subprocess.run(
+                    ["git", "checkout", request.repository_ref.base_branch],
+                    cwd=repo_path,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
 
     def pause_task(
         self,

@@ -1,0 +1,14 @@
+profile: planner
+required_capabilities:
+  - code_read
+ordered_candidates:
+  - adk_native
+  - claude_code
+  - codex
+  - antigravity
+can_spawn: []
+context_token_budget: 48000
+max_tool_calls: 20
+max_wall_time_seconds: 480
+llm_model: "gemini-4-carbon"
+reasoning_tier: high

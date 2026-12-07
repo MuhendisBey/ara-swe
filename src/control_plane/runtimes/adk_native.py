@@ -124,6 +124,22 @@ def _build_role_instruction(
             + "Invoke the matching tool (deploy_release / verify_target_version / rollback_release) with those exact arguments. "
             + 'Respond ONLY with valid JSON: {"summary": "<concise deployment summary>"}.'
         )
+    if profile == AgentProfileName.PLANNER:
+        return (
+            base
+            + "You have read-only workspace inspection tools (list_files, code_read). Inspect existing_files if present. "
+            + "1. Extract invariant architectural, security, compatibility, and coding-standard constraints into `extracted_rules`. "
+            + "2. If the repository is greenfield or requests a multi-component system, decompose into 3 to 6 topologically ordered vertical slices (each <= 6 estimated_files, independently buildable & testable, zero overlapping estimated_files between parallel slices; include `.control-plane/quality_gates.yaml` in slice-1 when strict static/compatibility rules apply and `deploy/targets.yaml` when deployment targets are requested). "
+            + "If the repository already exists and the prompt is a scoped follow-up feature/fix/packaging change, produce a single 1-slice plan. "
+            + "3. Every slice MUST contain >= 2 concrete acceptance_criteria including explicit boundary/negative unit test requirements. "
+            + "4. NEVER emit literal private LAN IPs or secrets — always preserve `${VAR}` placeholders listed in context. "
+            + 'Respond ONLY with valid JSON (no prose outside JSON): '
+            + '{"summary": "<concise plan summary>", "epic_id": "<slug>", "repo_name": "<repo>", '
+            + '"detected_toolchain": "<python|typescript|null>", '
+            + '"extracted_rules": [{"rule_id": "...", "summary": "...", "statement": "...", "scope": "L1_TEAM"}], '
+            + '"slices": [{"slice_id": "slice-1", "title": "...", "objective": "...", '
+            + '"acceptance_criteria": ["...", "..."], "dependencies": [], "estimated_files": ["..."], "toolchain": null}]}.'
+        )
     if profile == AgentProfileName.PRODUCTION_VERIFIER:
         hc_url = str(context_pack.extra.get("healthcheck_url", "http://127.0.0.1:8080/healthz"))
         return (
@@ -442,6 +458,12 @@ class ADKNativeRuntime:
                             "artifact_version",
                             "healthcheck_url",
                             "test_target",
+                            "existing_files",
+                            "bound_placeholders",
+                            "repo_name",
+                            "epic_id",
+                            "detected_toolchain",
+                            "is_greenfield",
                         }
                     },
                 }
@@ -684,10 +706,93 @@ class ADKNativeRuntime:
                 "summary": f"Executed deploy of {version} to {env}"
             }
 
+        if profile == AgentProfileName.PLANNER:
+            forced_plan = context_pack.extra.get("forced_epic_plan")
+            if isinstance(forced_plan, dict):
+                return [("list_files", {"subdir": "."})], dict(forced_plan)
+            repo_name = str(context_pack.extra.get("repo_name") or "target-repo")
+            epic_id = str(context_pack.extra.get("epic_id") or f"epic-{repo_name}")
+            detected_tc = context_pack.extra.get("detected_toolchain")
+            is_greenfield = bool(context_pack.extra.get("is_greenfield", True))
+            rules = [
+                {
+                    "rule_id": f"{epic_id}-rule-hygiene",
+                    "summary": "Enforce boundary validation, zero secrets/private IPs, and deterministic tests",
+                    "statement": (
+                        "Never hardcode credentials or private RFC 1918 LAN IPs in tracked files; "
+                        "use ${VAR} placeholders and cover boundary/negative cases with unit tests."
+                    ),
+                    "scope": "L1_TEAM",
+                }
+            ]
+            if is_greenfield:
+                slices = [
+                    {
+                        "slice_id": "slice-1",
+                        "title": "Bootstrap core package & contracts",
+                        "objective": f"Implement foundation contracts for {context_pack.objective[:160]}",
+                        "acceptance_criteria": [
+                            "Core module builds cleanly with typed contracts",
+                            "Unit tests verify valid inputs and boundary/negative rejection cases",
+                        ],
+                        "dependencies": [],
+                        "estimated_files": ["src/core.py", "tests/test_core.py"],
+                        "toolchain": detected_tc,
+                    },
+                    {
+                        "slice_id": "slice-2",
+                        "title": "Implement primary workflow handler",
+                        "objective": "Add workflow state & command handling built on slice-1 contracts",
+                        "acceptance_criteria": [
+                            "Handler integrates cleanly with core contracts",
+                            "Unit tests cover invalid state transitions and empty-input boundaries",
+                        ],
+                        "dependencies": ["slice-1"],
+                        "estimated_files": ["src/service.py", "tests/test_service.py"],
+                        "toolchain": detected_tc,
+                    },
+                    {
+                        "slice_id": "slice-3",
+                        "title": "Add CLI/adapter integration & docs",
+                        "objective": "Expose public entrypoint and runtime configuration",
+                        "acceptance_criteria": [
+                            "Entrypoint passes build, lint/static analysis, and full unit tests",
+                            "Invalid argument and missing dependency paths fail closed in unit tests",
+                        ],
+                        "dependencies": ["slice-2"],
+                        "estimated_files": ["src/cli.py", "tests/test_cli.py"],
+                        "toolchain": detected_tc,
+                    },
+                ]
+            else:
+                slices = [
+                    {
+                        "slice_id": "slice-1",
+                        "title": "Scoped follow-up change",
+                        "objective": context_pack.objective[:300],
+                        "acceptance_criteria": [
+                            "Requested change integrates cleanly without breaking existing builds",
+                            "Unit tests explicitly verify happy path and boundary/negative edge cases",
+                        ],
+                        "dependencies": [],
+                        "estimated_files": ["src/followup.py", "tests/test_followup.py"],
+                        "toolchain": detected_tc,
+                    }
+                ]
+            return [("list_files", {"subdir": "."})], {
+                "summary": f"Planned {len(slices)} vertical slice(s) for {repo_name}",
+                "epic_id": epic_id,
+                "repo_name": repo_name,
+                "detected_toolchain": detected_tc,
+                "extracted_rules": rules,
+                "slices": slices,
+            }
+
         if profile == AgentProfileName.PRODUCTION_VERIFIER:
+            hc_url = str(context_pack.extra.get("healthcheck_url", "http://127.0.0.1:8080/healthz"))
             calls = [
-                ("http_healthcheck", {"endpoint": "http://127.0.0.1:8080/healthz"}),
-                ("browser_check", {"url": "http://127.0.0.1:8080/health"}),
+                ("http_healthcheck", {"endpoint": hc_url}),
+                ("browser_check", {"url": hc_url}),
                 ("query_metrics", {}),
             ]
             return calls, {"summary": "Production verification completed"}
@@ -1025,4 +1130,5 @@ class ADKNativeRuntime:
             duration_ms=duration_ms,
             model_used=model_used,
             model_escalated=model_escalated,
+            structured_output=parsed_payload,
         )

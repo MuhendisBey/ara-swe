@@ -24,6 +24,7 @@ class WorkflowState(StrEnum):
 
 class AgentProfileName(StrEnum):
     SUPERVISOR = "supervisor"
+    PLANNER = "planner"
     DEVELOPER = "developer"
     QA = "qa"
     REVIEWER = "reviewer"

@@ -26,6 +26,9 @@ dev = [
     "ruff>=0.8",
 ]
 
+[project.scripts]
+control-plane = "control_plane.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

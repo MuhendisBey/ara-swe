@@ -113,6 +113,7 @@ class AgentResult(BaseModel):
     duration_ms: int = Field(ge=0, default=0)
     model_used: str | None = None
     model_escalated: bool = False
+    structured_output: dict[str, Any] = Field(default_factory=dict)
 
 
 class CancelResult(BaseModel):
