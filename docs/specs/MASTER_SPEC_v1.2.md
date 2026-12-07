@@ -76,10 +76,10 @@ It is backed by a **Neo4j-first Engineering Knowledge Graph**, **PostgreSQL oper
   - **Hands (`McpToolProvider`):** Generic Agent-to-Tool MCP bridge (`tools/providers/mcp_bridge.py`, `config/mcp_servers.yaml`) registering discovered MCP server tools through `ToolRegistry` so YAML Hard Ceiling, duplicate-tool precedence, `idempotency_key`, and `>4KB` MinIO SHA-256 offloading apply uniformly without custom per-integration Python classes.
   - **Niche CLI (`DeclarativeDeployProvider`):** Generic `Capability.DEPLOYMENT` provider (`tools/providers/declarative_deploy.py`) reading `<workspace>/deploy/targets.yaml`, strictly resolving `${VAR}` placeholders from validated `LocalBindingManifest` / parameter bindings, executing `shell=False` `argv` arrays through `LocalBranchWorkspace.validate_command`, and preserving `UNKNOWN -> verify_target_version` semantics (`S9`).
   - **Brain (`SkillRegistry`):** Reusable deployment/engineering skills (`config/skills/*.yaml`) are ingested into Neo4j (`memory/skill_registry.py`) as versioned `Procedure` nodes (`MemoryType.PROCEDURE`) via `MemoryManager` + `ADR-017` Install-Time Binding Gate (`BindingSlotKind.PARAMETER`, `TOOL_CAPABILITY`, `NEO4J_ENTITY`), attaching observed `Lesson`/`Incident` entries via `APPLIES_TO` edges and tracking automation progression (`automation_level`: `skill_procedure | deterministic_script | ci_enforced`) across `SUPERSEDES` edges.
-- **ADR-021 (Autonomous Master-Prompt Planner, Epic Orchestrator, Generic Prompt Binding Extractor & CLI — V1.1):**
+- **ADR-021 (Autonomous Master-Prompt Planner, Epic Orchestrator, Generic Prompt Binding Extractor & CLI — V1.1–V1.2):**
   - **0-LLM Secret & LAN-IP Binding Extractor (`security/binding_extractor.py`):** Deterministically extracts private RFC 1918 IPv4 addresses, credentials, `KEY=VALUE` assignments, and labeled infrastructure parameters *before* raw prompts reach MinIO, Neo4j, Git, or any LLM, persisting a local `0o600` `LocalBindingManifest` at `~/.control-plane/bindings/<repo>.yaml` and scrubbing literal values into `${VAR}` placeholders while preserving RFC 5737 doc examples (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`).
-  - **Runtime-Agnostic Planner (`agents/planner.py`, `config/profiles/planner.yaml`):** `AgentProfileName.PLANNER` (`required_capabilities: [code_read]`, enforced read-only workspace access) routes through `RuntimeRouter` + `WorkerRuntime` to decompose greenfield prompts into topologically ordered vertical slices (or single-slice brownfield follow-ups) with extracted invariant `Rule`s and explicit negative/boundary `acceptance_criteria`, validated by 0-LLM `validate_epic_plan` (DAG cycle, dependency, criteria, file-budget, and parallel overlap checks).
-  - **Epic Orchestrator & CLI (`orchestration/epic_orchestrator.py`, `cli.py`):** Seeds `ExtractedRule` nodes into Neo4j (`RepositoryValidity("*")`), runs slices via `Supervisor` (`run_to_approval` / `run_full_lifecycle`), merges approved branches with Neo4j `TopologySyncWorker`, persists resumable `epic_state.json`, and exposes `control-plane run` + `control-plane deploy` (standalone `Supervisor.run_standalone_deploy` wired with `DeclarativeDeployProvider` + local bindings).
+  - **Runtime-Agnostic Planner (`agents/planner.py`, `config/profiles/planner.yaml`):** `AgentProfileName.PLANNER` (`required_capabilities: [code_read]`, enforced read-only workspace access) routes through `RuntimeRouter` + `WorkerRuntime` to decompose greenfield prompts into topologically ordered vertical slices (target `<= 5` `estimated_files` each; single-slice for brownfield follow-ups) with extracted invariant `Rule`s and explicit negative/boundary `acceptance_criteria`, validated by 0-LLM `validate_epic_plan` (DAG cycle, dependency, criteria, file-budget, and parallel overlap checks).
+  - **Epic Orchestrator, CLI, Tool Ergonomics & Progressive Contracts (`orchestration/epic_orchestrator.py`, `cli.py`, V1.2):** Seeds `ExtractedRule` + built-in `DeployTargetsFile`/`QualityGatesFile` contracts (`memory/builtin_contracts.py`) into Neo4j (`RepositoryValidity("*")`), exposes `control-plane run` (`--resume-verification` inheriting committed branch work directly into `QA_VALIDATING -> REVIEWING`), `control-plane deploy` (standalone `Supervisor.run_standalone_deploy` with full budget & `model_used` telemetry), and `control-plane skill import` (`memory/skill_importer.py` archiving full `SKILL.md` in MinIO with compact Neo4j `Procedure` summary). Tool ergonomics preserve `>4KB` offloading for unbounded tools (`A8`) while marking windowed `code_read(start_line, end_line)`, `code_search`, `code_edit`, and allowlisted `read_artifact` as self-bounded, backed by `before_model_callback` sliding-window `FunctionResponse` compaction and `retry_delta` context tightening.
 
 ---
 
@@ -238,7 +238,7 @@ It is backed by a **Neo4j-first Engineering Knowledge Graph**, **PostgreSQL oper
 ## 7. Canonical Repository Blueprint (`src/control_plane/`)
 ```text
 src/control_plane/
-├── cli.py                   # Unified `control-plane run` & `control-plane deploy` CLI entrypoint (ADR-021)
+├── cli.py                   # Unified `control-plane run`, `deploy` & `skill import` CLI entrypoint (ADR-021)
 ├── domain/                  # TaskState, EpicPlan, AgentMessage, WorkOrders, Results, URNs, ScopeLevel, BindingManifest
 ├── agents/                  # supervisor, planner, developer, qa, reviewer, deployment, production_verifier
 ├── orchestration/           # state_machine, delegation, budgets, policy_engine, message_bus, epic_orchestrator
@@ -253,6 +253,8 @@ src/control_plane/
 │   ├── ingestion_worker.py  # idempotent PostgreSQL outbox -> Neo4j writer
 │   ├── topology_sync.py     # deterministic Git/manifest/extractor -> Neo4j topology indexer
 │   ├── skill_registry.py    # Neo4j-backed Living Skill/Procedure lifecycle & Binding Gate (ADR-020)
+│   ├── skill_importer.py    # Markdown SKILL.md -> MinIO progressive disclosure & Neo4j Procedure importer (V1.2)
+│   ├── builtin_contracts.py # Canonical DeployTargetsFile & QualityGatesFile schema contracts (V1.2)
 │   ├── extractors/          # TopologyExtractor port, Python & TypeScript/Tizen extractors (ADR-019)
 │   └── providers/
 │       └── neo4j_graph.py   # authoritative V1 Neo4j graph + full-text + vector provider

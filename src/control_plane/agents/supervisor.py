@@ -75,6 +75,7 @@ from control_plane.runtimes.router import RuntimeRouter
 from control_plane.runtimes.session_metadata import RuntimeSessionRegistry
 from control_plane.tools.contracts import ToolProvider
 from control_plane.tools.policy import Neo4jPolicyRule, ToolPolicyEngine
+from control_plane.tools.providers.artifact_reader import ArtifactReadToolProvider
 from control_plane.tools.providers.declarative_deploy import DeclarativeDeployProvider
 from control_plane.tools.providers.filesystem import FilesystemToolProvider
 from control_plane.tools.providers.git_tools import GitToolProvider
@@ -161,6 +162,7 @@ class Supervisor:
         toolchain: str | None = None,
         extra_providers: list[ToolProvider] | None = None,
         denied_runtimes: set[str] | None = None,
+        source_ref: str | None = None,
     ) -> tuple[LocalBranchWorkspace, ToolRegistry, dict[str, WorkerRuntime], RuntimeRouter]:
         tool_policy = ToolPolicyEngine()
         workspace = LocalBranchWorkspace(
@@ -170,9 +172,12 @@ class Supervisor:
             forbidden_patterns=tool_policy.forbidden_command_patterns,
             protected_branches=tool_policy.protected_branches,
             bootstrap_if_empty=bootstrap_if_empty,
+            start_point=source_ref,
         )
         registry = ToolRegistry(tool_policy, artifact_store=self._artifacts)
         registry.register_provider(FilesystemToolProvider(workspace, self._artifacts))
+        if self._artifacts is not None:
+            registry.register_provider(ArtifactReadToolProvider(self._artifacts))
         registry.register_provider(GitToolProvider(workspace, self._artifacts))
         registry.register_provider(
             ShellBuildTestToolProvider(
@@ -224,6 +229,8 @@ class Supervisor:
         qa_decisions: list[dict[str, Any]] | None = None,
         review_decisions: list[dict[str, Any]] | None = None,
         max_tokens: int | None = None,
+        inherit_from_branch: str | None = None,
+        skip_initial_developer: bool = False,
     ) -> TaskState:
         tid = task_id or f"task-{ULID()}"
         corr_id = f"corr-{ULID()}"
@@ -258,6 +265,7 @@ class Supervisor:
             base_branch=repo_ref.base_branch,
             bootstrap_if_empty=repo_ref.bootstrap_if_empty,
             toolchain=repo_ref.toolchain,
+            source_ref=inherit_from_branch,
         )
         ws_info = workspace.info()
         topo_summary = self._topology_sync.sync_repository(
@@ -293,193 +301,249 @@ class Supervisor:
         try:
             while True:
                 current_edits = edits_queue[min(cycle_idx, len(edits_queue) - 1)] if edits_queue else {}
-
-                # --- Developer Phase ---
-                dev_profile_cfg = load_profile_config(AgentProfileName.DEVELOPER)
-                dev_route = router.select_runtime(dev_profile_cfg, neo4j_policies=self._neo4j_policies)
-                state = self._transition(
-                    state,
-                    target_state=WorkflowState.IMPLEMENTING,
-                    event_type="DEVELOPER_DISPATCHED",
-                    payload={
-                        "runtime_id": dev_route.selected_runtime_id,
-                        "attempt": cycle_idx + 1,
-                        "provenance": {k.value: v for k, v in dev_route.capability_report.provenance.items()},
-                    },
-                    mutate=lambda s, r=dev_route: self._start_profile_attempt(
-                        s, "developer", r.selected_runtime_id
-                    ),
+                can_inherit_dev = (
+                    cycle_idx == 0
+                    and skip_initial_developer
+                    and inherit_from_branch is not None
+                    and bool(workspace.git_diff(base_ref=repo_ref.base_branch).strip())
                 )
 
-                dev_retrieval = self._retrieval.retrieve(
-                    RetrievalRequest(
-                        query=MemoryQuery(
-                            query_text=request.objective,
-                            org=repo_ref.org,
-                            repository=repo_ref.repo_name,
-                            current_commit=workspace.info().head_commit,
-                            allowed_scopes=[ScopeLevel.L0_EXECUTION, ScopeLevel.L1_TEAM],
-                            deny_unvalidated_lessons=True,
-                        )
+                if can_inherit_dev:
+                    inherited_sha = workspace.info().head_commit
+                    diff_files_proc = subprocess.run(
+                        ["git", "diff", "--name-only", f"{repo_ref.base_branch}...HEAD"],
+                        cwd=workspace.info().workspace_root,
+                        capture_output=True,
+                        text=True,
+                        check=False,
                     )
-                )
-                dev_extra: dict[str, Any] = {"planned_edits": current_edits}
-                if "test_target" in request.metadata:
-                    dev_extra["test_target"] = request.metadata["test_target"]
-                dev_pack = self._composer.compose(
-                    task_state=state,
-                    target_profile=AgentProfileName.DEVELOPER,
-                    retrieval_response=dev_retrieval,
-                    profile_config=dev_profile_cfg,
-                    extra=dev_extra,
-                )
-                dev_msg_type = MessageType.FIX_RESPONSE if cycle_idx > 0 else MessageType.WORK_ORDER
-                dev_msg = build_developer_work_order(
-                    state,
-                    causation_id=state.audit.events[-1].event_id,
-                    budget=InvocationBudget(
-                        max_tokens=dev_profile_cfg.context_token_budget,
-                        max_seconds=dev_profile_cfg.max_wall_time_seconds,
-                        max_tool_calls=dev_profile_cfg.max_tool_calls,
-                    ),
-                ).model_copy(update={"message_type": dev_msg_type})
-                self._bus.publish(dev_msg)
-
-                dev_rt = runtimes[dev_route.selected_runtime_id]
-                try:
-                    dev_result = await dev_rt.invoke(
-                        AgentProfileName.DEVELOPER,
-                        dev_pack,
-                        dev_msg.budget,
+                    inherited_files = sorted(
+                        ln.strip()
+                        for ln in diff_files_proc.stdout.splitlines()
+                        if ln.strip()
                     )
-                except RuntimeMidTaskFailureError as exc:
-                    partial_artifacts = exc.partial_artifacts
-                    partial_changed = exc.partial_changed_files
-                    failed_rt_id = exc.runtime_id
-                    failure_msg = str(exc)
-
-                    # S15 / A10: Persist partial artifacts, checkpoint, and cross-runtime resume
-                    def _apply_partial(
-                        s: TaskState,
-                        pa=partial_artifacts,
-                        pc=partial_changed,
-                    ) -> None:
-                        s.artifacts.refs = merge_refs(s.artifacts.refs, pa)
-                        s.implementation.changed_files = sorted(
-                            set(s.implementation.changed_files) | set(pc)
-                        )
-                        s.runtime_invocation.status = RuntimeInvocationStatus.INTERRUPTED
-
                     state = self._transition(
                         state,
                         target_state=WorkflowState.IMPLEMENTING,
-                        event_type="RUNTIME_INTERRUPTED",
-                        payload={"failed_runtime": failed_rt_id, "reason": failure_msg},
-                        mutate=_apply_partial,
-                        checkpoint_next_profile=AgentProfileName.DEVELOPER,
-                        allow_same_state=True,
+                        event_type="DEVELOPER_INHERITED",
+                        payload={"source_branch": inherit_from_branch},
+                        mutate=lambda s: self._set_runtime_meta(
+                            s, "supervisor", RuntimeInvocationStatus.ACTIVE
+                        ),
                     )
-                    ckpt = self._pg.get_latest_checkpoint(tid) or build_portable_checkpoint(
-                        state, next_profile=AgentProfileName.DEVELOPER
+                    state = self._transition(
+                        state,
+                        target_state=WorkflowState.IMPLEMENTED,
+                        event_type="IMPLEMENTATION_INHERITED",
+                        payload={
+                            "source_branch": inherit_from_branch,
+                            "changed_files": inherited_files,
+                            "commits": [inherited_sha],
+                        },
+                        mutate=lambda s, files=inherited_files, sha=inherited_sha: (
+                            setattr(s.implementation, "changed_files", files),
+                            setattr(s.implementation, "commits", [sha]),
+                            setattr(s.runtime_invocation, "status", RuntimeInvocationStatus.COMPLETED),
+                        ),
+                        checkpoint_next_profile=AgentProfileName.QA,
                     )
-                    _, _, recovery_runtimes, recovery_router = self._build_runtime_infra(
-                        task_id=tid,
-                        repo_path=repo_ref.repo_path,
-                        base_branch=repo_ref.base_branch,
-                        bootstrap_if_empty=repo_ref.bootstrap_if_empty,
-                        toolchain=repo_ref.toolchain,
-                        denied_runtimes={failed_rt_id},
+                    if not topo_summary.components:
+                        topo_summary = self._topology_sync.sync_repository(
+                            repo_ref.repo_path,
+                            org=repo_ref.org,
+                            domain=repo_ref.domain,
+                            team=repo_ref.team,
+                            repo_name=repo_ref.repo_name,
+                        )
+                    head_after_dev = inherited_sha
+                else:
+                    # --- Developer Phase ---
+                    dev_profile_cfg = load_profile_config(AgentProfileName.DEVELOPER)
+                    dev_route = router.select_runtime(dev_profile_cfg, neo4j_policies=self._neo4j_policies)
+                    state = self._transition(
+                        state,
+                        target_state=WorkflowState.IMPLEMENTING,
+                        event_type="DEVELOPER_DISPATCHED",
+                        payload={
+                            "runtime_id": dev_route.selected_runtime_id,
+                            "attempt": cycle_idx + 1,
+                            "provenance": {k.value: v for k, v in dev_route.capability_report.provenance.items()},
+                        },
+                        mutate=lambda s, r=dev_route: self._start_profile_attempt(
+                            s, "developer", r.selected_runtime_id
+                        ),
                     )
-                    fallback_route = recovery_router.select_runtime(
-                        dev_profile_cfg, neo4j_policies=self._neo4j_policies
+
+                    dev_retrieval = self._retrieval.retrieve(
+                        RetrievalRequest(
+                            query=MemoryQuery(
+                                query_text=request.objective,
+                                org=repo_ref.org,
+                                repository=repo_ref.repo_name,
+                                current_commit=workspace.info().head_commit,
+                                allowed_scopes=[ScopeLevel.L0_EXECUTION, ScopeLevel.L1_TEAM],
+                                deny_unvalidated_lessons=True,
+                            )
+                        )
                     )
-                    recovery_extra: dict[str, Any] = {
-                        "planned_edits": current_edits,
-                        "source_runtime_id": failed_rt_id,
-                    }
+                    dev_extra: dict[str, Any] = {"planned_edits": current_edits}
                     if "test_target" in request.metadata:
-                        recovery_extra["test_target"] = request.metadata["test_target"]
-                    recovery_pack = self._composer.compose(
+                        dev_extra["test_target"] = request.metadata["test_target"]
+                    dev_pack = self._composer.compose(
                         task_state=state,
                         target_profile=AgentProfileName.DEVELOPER,
                         retrieval_response=dev_retrieval,
                         profile_config=dev_profile_cfg,
-                        checkpoint=ckpt,
-                        extra=recovery_extra,
+                        extra=dev_extra,
                     )
-                    dev_rt = recovery_runtimes[fallback_route.selected_runtime_id]
-                    dev_result = await dev_rt.resume(ckpt, recovery_pack, dev_msg.budget)
-                    state.runtime_invocation.resume_mode = dev_result.resume_mode_used
-                    state.runtime_invocation.runtime_id = dev_result.runtime_id
+                    dev_msg_type = MessageType.FIX_RESPONSE if cycle_idx > 0 else MessageType.WORK_ORDER
+                    dev_msg = build_developer_work_order(
+                        state,
+                        causation_id=state.audit.events[-1].event_id,
+                        budget=InvocationBudget(
+                            max_tokens=dev_profile_cfg.context_token_budget,
+                            max_seconds=dev_profile_cfg.max_wall_time_seconds,
+                            max_tool_calls=dev_profile_cfg.max_tool_calls,
+                        ),
+                    ).model_copy(update={"message_type": dev_msg_type})
+                    self._bus.publish(dev_msg)
 
-                record_agent_telemetry(self._pg, tid, dev_result)
-                self._record_runtime_compaction_meta(state, dev_rt)
-                self._budget_enforcer.record_usage(
-                    state,
-                    tokens=dev_result.tokens_used,
-                    tool_calls=dev_result.tool_calls_used,
-                    wall_seconds=dev_result.duration_ms / 1000.0,
-                )
+                    dev_rt = runtimes[dev_route.selected_runtime_id]
+                    try:
+                        dev_result = await dev_rt.invoke(
+                            AgentProfileName.DEVELOPER,
+                            dev_pack,
+                            dev_msg.budget,
+                        )
+                    except RuntimeMidTaskFailureError as exc:
+                        partial_artifacts = exc.partial_artifacts
+                        partial_changed = exc.partial_changed_files
+                        failed_rt_id = exc.runtime_id
+                        failure_msg = str(exc)
 
-                if dev_result.verdict == Verdict.FAIL:
-                    if state.execution.attempt_counters.get("developer", 1) >= max_dev_attempts:
+                        # S15 / A10: Persist partial artifacts, checkpoint, and cross-runtime resume
+                        def _apply_partial(
+                            s: TaskState,
+                            pa=partial_artifacts,
+                            pc=partial_changed,
+                        ) -> None:
+                            s.artifacts.refs = merge_refs(s.artifacts.refs, pa)
+                            s.implementation.changed_files = sorted(
+                                set(s.implementation.changed_files) | set(pc)
+                            )
+                            s.runtime_invocation.status = RuntimeInvocationStatus.INTERRUPTED
+
                         state = self._transition(
                             state,
-                            target_state=WorkflowState.FAILED,
-                            event_type="DEVELOPER_MAX_ATTEMPTS_EXCEEDED",
+                            target_state=WorkflowState.IMPLEMENTING,
+                            event_type="RUNTIME_INTERRUPTED",
+                            payload={"failed_runtime": failed_rt_id, "reason": failure_msg},
+                            mutate=_apply_partial,
+                            checkpoint_next_profile=AgentProfileName.DEVELOPER,
+                            allow_same_state=True,
+                        )
+                        ckpt = self._pg.get_latest_checkpoint(tid) or build_portable_checkpoint(
+                            state, next_profile=AgentProfileName.DEVELOPER
+                        )
+                        _, _, recovery_runtimes, recovery_router = self._build_runtime_infra(
+                            task_id=tid,
+                            repo_path=repo_ref.repo_path,
+                            base_branch=repo_ref.base_branch,
+                            bootstrap_if_empty=repo_ref.bootstrap_if_empty,
+                            toolchain=repo_ref.toolchain,
+                            denied_runtimes={failed_rt_id},
+                        )
+                        fallback_route = recovery_router.select_runtime(
+                            dev_profile_cfg, neo4j_policies=self._neo4j_policies
+                        )
+                        recovery_extra: dict[str, Any] = {
+                            "planned_edits": current_edits,
+                            "source_runtime_id": failed_rt_id,
+                        }
+                        if "test_target" in request.metadata:
+                            recovery_extra["test_target"] = request.metadata["test_target"]
+                        recovery_pack = self._composer.compose(
+                            task_state=state,
+                            target_profile=AgentProfileName.DEVELOPER,
+                            retrieval_response=dev_retrieval,
+                            profile_config=dev_profile_cfg,
+                            checkpoint=ckpt,
+                            extra=recovery_extra,
+                        )
+                        dev_rt = recovery_runtimes[fallback_route.selected_runtime_id]
+                        dev_result = await dev_rt.resume(ckpt, recovery_pack, dev_msg.budget)
+                        state.runtime_invocation.resume_mode = dev_result.resume_mode_used
+                        state.runtime_invocation.runtime_id = dev_result.runtime_id
+
+                    record_agent_telemetry(self._pg, tid, dev_result)
+                    self._record_runtime_compaction_meta(state, dev_rt)
+                    self._budget_enforcer.record_usage(
+                        state,
+                        tokens=dev_result.tokens_used,
+                        tool_calls=dev_result.tool_calls_used,
+                        wall_seconds=dev_result.duration_ms / 1000.0,
+                    )
+
+                    if dev_result.verdict == Verdict.FAIL:
+                        if state.execution.attempt_counters.get("developer", 1) >= max_dev_attempts:
+                            state = self._transition(
+                                state,
+                                target_state=WorkflowState.FAILED,
+                                event_type="DEVELOPER_MAX_ATTEMPTS_EXCEEDED",
+                                payload={
+                                    "profile": dev_result.profile.value,
+                                    "model_used": dev_result.model_used,
+                                    "model_escalated": dev_result.model_escalated,
+                                    "findings": [f.summary for f in dev_result.findings],
+                                },
+                                mutate=lambda s, dr=dev_result: self._apply_developer_result(s, dr),
+                                outbox_topic="task.transitioned",
+                            )
+                            self._ingestion_worker.process_pending_batch()
+                            return state
+                        # S2: Remain in IMPLEMENTING and retry with test failure findings
+                        state = self._transition(
+                            state,
+                            target_state=WorkflowState.IMPLEMENTING,
+                            event_type="DEVELOPER_TESTS_FAILED",
                             payload={
                                 "profile": dev_result.profile.value,
                                 "model_used": dev_result.model_used,
                                 "model_escalated": dev_result.model_escalated,
                                 "findings": [f.summary for f in dev_result.findings],
                             },
-                            mutate=lambda s, dr=dev_result: self._apply_developer_result(s, dr),
-                            outbox_topic="task.transitioned",
+                            mutate=lambda s, dr=dev_result: self._apply_developer_failure(s, dr),
+                            checkpoint_next_profile=AgentProfileName.DEVELOPER,
                         )
-                        self._ingestion_worker.process_pending_batch()
-                        return state
-                    # S2: Remain in IMPLEMENTING and retry with test failure findings
+                        cycle_idx += 1
+                        continue
+
                     state = self._transition(
                         state,
-                        target_state=WorkflowState.IMPLEMENTING,
-                        event_type="DEVELOPER_TESTS_FAILED",
+                        target_state=WorkflowState.IMPLEMENTED,
+                        event_type="TASK_IMPLEMENTED",
                         payload={
                             "profile": dev_result.profile.value,
+                            "runtime_id": dev_result.runtime_id,
                             "model_used": dev_result.model_used,
                             "model_escalated": dev_result.model_escalated,
-                            "findings": [f.summary for f in dev_result.findings],
+                            "changed_files": dev_result.changed_files,
+                            "commits": dev_result.commits,
                         },
-                        mutate=lambda s, dr=dev_result: self._apply_developer_failure(s, dr),
-                        checkpoint_next_profile=AgentProfileName.DEVELOPER,
+                        mutate=lambda s, dr=dev_result: self._apply_developer_result(s, dr),
+                        checkpoint_next_profile=AgentProfileName.QA,
                     )
-                    cycle_idx += 1
-                    continue
 
-                state = self._transition(
-                    state,
-                    target_state=WorkflowState.IMPLEMENTED,
-                    event_type="TASK_IMPLEMENTED",
-                    payload={
-                        "profile": dev_result.profile.value,
-                        "runtime_id": dev_result.runtime_id,
-                        "model_used": dev_result.model_used,
-                        "model_escalated": dev_result.model_escalated,
-                        "changed_files": dev_result.changed_files,
-                        "commits": dev_result.commits,
-                    },
-                    mutate=lambda s, dr=dev_result: self._apply_developer_result(s, dr),
-                    checkpoint_next_profile=AgentProfileName.QA,
-                )
-
-                # For greenfield repos starting with zero indexed components, sync newly created files into Neo4j
-                if not topo_summary.components and dev_result.commits:
-                    topo_summary = self._topology_sync.sync_repository(
-                        repo_ref.repo_path,
-                        org=repo_ref.org,
-                        domain=repo_ref.domain,
-                        team=repo_ref.team,
-                        repo_name=repo_ref.repo_name,
-                    )
+                    # For greenfield repos starting with zero indexed components, sync newly created files into Neo4j
+                    if not topo_summary.components and dev_result.commits:
+                        topo_summary = self._topology_sync.sync_repository(
+                            repo_ref.repo_path,
+                            org=repo_ref.org,
+                            domain=repo_ref.domain,
+                            team=repo_ref.team,
+                            repo_name=repo_ref.repo_name,
+                        )
+                    head_after_dev = dev_result.commits[-1] if dev_result.commits else workspace.info().head_commit
 
                 # --- QA Phase ---
                 qa_profile_cfg = load_profile_config(AgentProfileName.QA)
@@ -493,8 +557,6 @@ class Supervisor:
                         s, qr.selected_runtime_id, RuntimeInvocationStatus.ACTIVE
                     ),
                 )
-
-                head_after_dev = dev_result.commits[-1] if dev_result.commits else workspace.info().head_commit
                 qa_retrieval = self._retrieval.retrieve(
                     RetrievalRequest(
                         query=MemoryQuery(
@@ -921,6 +983,8 @@ class Supervisor:
         artifact_version: str = "0.1.0-rc1",
         environment: str = "staging",
         auto_rollback: bool = True,
+        inherit_from_branch: str | None = None,
+        skip_initial_developer: bool = False,
     ) -> TaskState:
         """Run full lifecycle from RECEIVED through APPROVED, DEPLOYING, DEPLOYED, VERIFYING -> COMPLETED | ROLLBACK_REQUIRED | FAILED."""
         state = await self.run_to_approval(
@@ -931,6 +995,8 @@ class Supervisor:
             qa_decisions=qa_decisions,
             review_decisions=review_decisions,
             max_tokens=max_tokens,
+            inherit_from_branch=inherit_from_branch,
+            skip_initial_developer=skip_initial_developer,
         )
         if state.execution.current_state != WorkflowState.APPROVED:
             return state
@@ -939,6 +1005,14 @@ class Supervisor:
             artifact_version=artifact_version,
             environment=environment,
             auto_rollback=auto_rollback,
+        )
+
+    def _record_deploy_usage(self, state: TaskState, task_id: str, result: AgentResult) -> None:
+        record_agent_telemetry(self._pg, task_id, result)
+        state.budgets.tokens_used += result.tokens_used
+        state.budgets.tool_calls += result.tool_calls_used
+        state.budgets.wall_time_seconds = round(
+            state.budgets.wall_time_seconds + (result.duration_ms / 1000.0), 4
         )
 
     async def deploy_and_verify(
@@ -983,7 +1057,7 @@ class Supervisor:
             dep_pack,
             dep_msg.budget,
         )
-        record_agent_telemetry(self._pg, tid, dep_result)
+        self._record_deploy_usage(state, tid, dep_result)
 
         deploy_artifacts = list(dep_result.artifact_refs)
         if dep_result.verdict == Verdict.PENDING:
@@ -992,7 +1066,13 @@ class Supervisor:
                 state,
                 target_state=WorkflowState.DEPLOYING,
                 event_type="DEPLOYMENT_STATUS_UNKNOWN",
-                payload={"version": artifact_version, "environment": environment},
+                payload={
+                    "version": artifact_version,
+                    "environment": environment,
+                    "profile": dep_result.profile.value,
+                    "model_used": dep_result.model_used,
+                    "model_escalated": dep_result.model_escalated,
+                },
                 mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
                     s, DeploymentResultStatus.UNKNOWN, da
                 ),
@@ -1009,6 +1089,7 @@ class Supervisor:
                 verify_pack,
                 dep_msg.budget,
             )
+            self._record_deploy_usage(state, tid, verify_res)
             deploy_artifacts.extend(verify_res.artifact_refs)
             detected_version = next(
                 (c.summary for c in verify_res.qa_checks if c.check_name == "verify_target_version"),
@@ -1027,13 +1108,20 @@ class Supervisor:
                     retry_pack,
                     dep_msg.budget,
                 )
+                self._record_deploy_usage(state, tid, dep_result)
                 deploy_artifacts.extend(dep_result.artifact_refs)
                 if dep_result.verdict != Verdict.PASS:
                     state = self._transition(
                         state,
                         target_state=WorkflowState.FAILED,
                         event_type="DEPLOYMENT_FAILED",
-                        payload={"version": artifact_version, "environment": environment},
+                        payload={
+                            "version": artifact_version,
+                            "environment": environment,
+                            "profile": dep_result.profile.value,
+                            "model_used": dep_result.model_used,
+                            "model_escalated": dep_result.model_escalated,
+                        },
                         mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
                             s, DeploymentResultStatus.FAILED, da
                         ),
@@ -1046,7 +1134,13 @@ class Supervisor:
                 state,
                 target_state=WorkflowState.FAILED,
                 event_type="DEPLOYMENT_FAILED",
-                payload={"version": artifact_version, "environment": environment},
+                payload={
+                    "version": artifact_version,
+                    "environment": environment,
+                    "profile": dep_result.profile.value,
+                    "model_used": dep_result.model_used,
+                    "model_escalated": dep_result.model_escalated,
+                },
                 mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
                     s, DeploymentResultStatus.FAILED, da
                 ),
@@ -1059,7 +1153,13 @@ class Supervisor:
             state,
             target_state=WorkflowState.DEPLOYED,
             event_type="TASK_DEPLOYED",
-            payload={"version": artifact_version, "environment": environment},
+            payload={
+                "version": artifact_version,
+                "environment": environment,
+                "profile": dep_result.profile.value,
+                "model_used": dep_result.model_used,
+                "model_escalated": dep_result.model_escalated,
+            },
             mutate=lambda s, da=deploy_artifacts: self._apply_deploy_outcome(
                 s, DeploymentResultStatus.SUCCEEDED, da
             ),
@@ -1111,14 +1211,19 @@ class Supervisor:
             ver_pack,
             ver_msg.budget,
         )
-        record_agent_telemetry(self._pg, tid, ver_result)
+        self._record_deploy_usage(state, tid, ver_result)
 
         if ver_result.verdict == Verdict.PASS:
             state = self._transition(
                 state,
                 target_state=WorkflowState.COMPLETED,
                 event_type="TASK_COMPLETED",
-                payload={"checks": [c.check_name for c in ver_result.qa_checks]},
+                payload={
+                    "checks": [c.check_name for c in ver_result.qa_checks],
+                    "profile": ver_result.profile.value,
+                    "model_used": ver_result.model_used,
+                    "model_escalated": ver_result.model_escalated,
+                },
                 mutate=lambda s: self._apply_verification_result(s, ver_result),
                 checkpoint_next_profile=None,
                 outbox_topic="task.transitioned",
@@ -1131,7 +1236,12 @@ class Supervisor:
             state,
             target_state=WorkflowState.ROLLBACK_REQUIRED,
             event_type="PRODUCTION_VERIFICATION_FAILED",
-            payload={"findings": [f.summary for f in ver_result.findings]},
+            payload={
+                "findings": [f.summary for f in ver_result.findings],
+                "profile": ver_result.profile.value,
+                "model_used": ver_result.model_used,
+                "model_escalated": ver_result.model_escalated,
+            },
             mutate=lambda s: self._apply_verification_result(s, ver_result),
             outbox_topic="task.transitioned",
         )
@@ -1142,16 +1252,22 @@ class Supervisor:
                 profile_config=dep_cfg,
                 extra={"deploy_action": "rollback", "environment": environment},
             )
-            await runtimes[dep_route.selected_runtime_id].invoke(
+            rb_result = await runtimes[dep_route.selected_runtime_id].invoke(
                 AgentProfileName.DEPLOYMENT,
                 rb_pack,
                 dep_msg.budget,
             )
+            self._record_deploy_usage(state, tid, rb_result)
             state = self._transition(
                 state,
                 target_state=WorkflowState.ROLLBACK_REQUIRED,
                 event_type="ROLLBACK_EXECUTED",
-                payload={"environment": environment},
+                payload={
+                    "environment": environment,
+                    "profile": rb_result.profile.value,
+                    "model_used": rb_result.model_used,
+                    "model_escalated": rb_result.model_escalated,
+                },
                 mutate=lambda s: setattr(s.deployment, "result", DeploymentResultStatus.ROLLED_BACK),
             )
         self._ingestion_worker.process_pending_batch()

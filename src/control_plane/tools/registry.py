@@ -52,6 +52,10 @@ class ToolRegistry:
     ) -> None:
         self._providers[provider.provider_id()] = (provider, source_kind)
 
+    def get_provider(self, provider_id: str) -> ToolProvider | None:
+        entry = self._providers.get(provider_id)
+        return entry[0] if entry is not None else None
+
     def healthy_providers(self) -> list[tuple[ToolProvider, str]]:
         return [
             (prov, kind)
@@ -129,14 +133,20 @@ class ToolRegistry:
         )
         provider, _ = self._providers[entry.provider_id]
         result = provider.execute(entry.definition.name, typed_input, context)
-        return self._maybe_offload_large_output(result, context)
+        return self._maybe_offload_large_output(
+            result,
+            context,
+            self_bounded=entry.definition.self_bounded_output,
+        )
 
     def _maybe_offload_large_output(
         self,
         result: ToolResult,
         context: ToolExecutionContext,
+        *,
+        self_bounded: bool = False,
     ) -> ToolResult:
-        if self._artifacts is None or not result.structured:
+        if self_bounded or self._artifacts is None or not result.structured:
             return result
         serialized = json.dumps(result.structured, sort_keys=True)
         if len(serialized.encode("utf-8")) <= self._large_output_threshold_bytes:
@@ -168,6 +178,11 @@ class ToolRegistry:
                     "sha256": ref.sha256,
                     "size_bytes": ref.size_bytes,
                     "preview": serialized[:256],
+                    **(
+                        {"tail_preview": serialized[-512:]}
+                        if len(serialized) > 512
+                        else {}
+                    ),
                 },
             }
         )

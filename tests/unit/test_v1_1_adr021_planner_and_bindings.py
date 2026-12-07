@@ -232,7 +232,7 @@ async def test_epic_planner_read_only_isolation_and_greenfield_vs_followup(tmp_p
     registry.register_provider(GitToolProvider(ro_ws))
     registry.register_provider(ShellBuildTestToolProvider(ro_ws))
     resolved_tools = set(registry.resolve_tools(AgentProfileName.PLANNER).keys())
-    assert resolved_tools == {"code_read", "list_files"}
+    assert resolved_tools == {"code_read", "code_search", "list_files"}
 
     # Greenfield repo -> multi-slice plan (3 slices)
     greenfield_dir = tmp_path / "greenfield-app"

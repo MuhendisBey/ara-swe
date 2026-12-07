@@ -79,6 +79,123 @@ def _parse_verdict(raw: Any) -> Verdict | None:
     return _VERDICT_ALIASES.get(normalized)
 
 
+def _compact_tool_response_payload(name: str, response: dict[str, Any]) -> dict[str, Any]:
+    """Summarize large historical FunctionResponse payloads while preserving keys and artifact URIs."""
+    structured = response.get("structured")
+    src = structured if isinstance(structured, dict) else response
+    compact: dict[str, Any] = {
+        "_compacted_in_turn": True,
+        "tool": name,
+        "status": response.get("status", "ok"),
+    }
+    for key in (
+        "exit_code",
+        "http_status",
+        "summary",
+        "passed",
+        "path",
+        "uri",
+        "commit_sha",
+        "branch_name",
+        "has_changes",
+        "active_version",
+        "start_line",
+        "end_line",
+        "total_lines",
+        "truncated",
+        "replacements",
+    ):
+        if key in response and response[key] is not None:
+            compact[key] = response[key]
+        elif isinstance(src, dict) and key in src and src[key] is not None:
+            compact[key] = src[key]
+
+    largest_text = ""
+    for text_key in ("content", "stdout", "stderr", "diff", "output", "preview"):
+        val = src.get(text_key) if isinstance(src, dict) else None
+        if isinstance(val, str) and len(val) > len(largest_text):
+            largest_text = val
+    if largest_text:
+        compact["head_excerpt"] = largest_text[:400]
+        if len(largest_text) > 400:
+            compact["tail_excerpt"] = largest_text[-600:]
+
+    qg = src.get("quality_gates") if isinstance(src, dict) else None
+    if isinstance(qg, dict) and isinstance(qg.get("violations"), list) and qg["violations"]:
+        compact["quality_gates_violations"] = qg["violations"][:10]
+
+    refs = response.get("artifact_refs")
+    if isinstance(refs, list) and refs:
+        compact["artifact_refs"] = [
+            {
+                "artifact_id": r.get("artifact_id"),
+                "uri": r.get("uri"),
+            }
+            for r in refs[:4]
+            if isinstance(r, dict)
+        ]
+    return compact
+
+
+def compact_adk_llm_request(
+    llm_request: LlmRequest,
+    *,
+    keep_recent_tool_responses: int = 4,
+    char_threshold: int = 1500,
+) -> int:
+    """Sliding-window compaction over older FunctionResponse parts in LlmRequest (preserving id/name)."""
+    contents = list(getattr(llm_request, "contents", None) or [])
+    if not contents:
+        return 0
+
+    fr_positions: list[tuple[int, int]] = []
+    for c_idx, content in enumerate(contents):
+        parts = getattr(content, "parts", None) or []
+        for p_idx, part in enumerate(parts):
+            if getattr(part, "function_response", None) is not None:
+                fr_positions.append((c_idx, p_idx))
+
+    if len(fr_positions) <= keep_recent_tool_responses:
+        return 0
+
+    older_positions = set(fr_positions[:-keep_recent_tool_responses])
+    compacted_count = 0
+    updated_contents = list(contents)
+    for c_idx, content in enumerate(contents):
+        parts = list(getattr(content, "parts", None) or [])
+        if not parts:
+            continue
+        changed_in_content = False
+        new_parts = list(parts)
+        for p_idx, part in enumerate(parts):
+            if (c_idx, p_idx) not in older_positions:
+                continue
+            fr = getattr(part, "function_response", None)
+            if fr is None or not isinstance(fr.response, dict):
+                continue
+            if fr.response.get("_compacted_in_turn"):
+                continue
+            serialized = json.dumps(fr.response, default=str)
+            if len(serialized) <= char_threshold:
+                continue
+            compact_resp = _compact_tool_response_payload(fr.name or "tool", fr.response)
+            new_parts[p_idx] = types.Part(
+                function_response=types.FunctionResponse(
+                    id=fr.id,
+                    name=fr.name,
+                    response=compact_resp,
+                )
+            )
+            changed_in_content = True
+            compacted_count += 1
+        if changed_in_content:
+            updated_contents[c_idx] = types.Content(role=content.role, parts=new_parts)
+
+    if compacted_count > 0:
+        llm_request.contents = updated_contents
+    return compacted_count
+
+
 def _build_role_instruction(
     profile: AgentProfileName,
     context_pack: ContextPack,
@@ -109,10 +226,17 @@ def _build_role_instruction(
             + '"findings": [{"severity": "error|warning", "summary": "...", "file_path": "..."}]}.'
         )
     if profile == AgentProfileName.DEVELOPER:
+        retry_hint = (
+            "RETRY MODE: Focus strictly on fixing `extra.retry_delta.unresolved_findings` in existing changed_files using code_edit/code_write, then build, test, and commit — do NOT re-read unrelated files. "
+            if context_pack.extra.get("retry_delta")
+            else ""
+        )
         return (
             base
-            + 'Honor retrieved_knowledge (including any active Procedure/Lesson rules) and unresolved_findings. '
-            + 'Implement/update source, config, and test files via code_write, call install_dependencies if dependencies manifest exists, '
+            + retry_hint
+            + "Honor retrieved_knowledge (including any active Procedure/Lesson rules and built-in config contracts; call read_artifact if an artifact URI or SKILL.md detail is needed). "
+            + "Use code_read(path, start_line, end_line) for targeted file reads, code_search to locate symbols/usages without shell grep/sed loops, and code_edit for surgical edits (or code_write for new files). "
+            + "Call install_dependencies if a dependencies manifest exists, "
             + f'run run_build and run_unit_tests(target="{test_target}") until all checks pass, and finish with git_commit on the task branch. '
             + 'Respond ONLY with valid JSON: {"summary": "<concise implementation summary>"}.'
         )
@@ -129,9 +253,9 @@ def _build_role_instruction(
     if profile == AgentProfileName.PLANNER:
         return (
             base
-            + "You have read-only workspace inspection tools (list_files, code_read). Inspect existing_files if present. "
+            + "You have read-only workspace inspection tools (list_files, code_read, code_search). Inspect existing_files if present. "
             + "1. Extract invariant architectural, security, compatibility, and coding-standard constraints into `extracted_rules`. "
-            + "2. If the repository is greenfield or requests a multi-component system, decompose into 3 to 6 topologically ordered vertical slices (each <= 6 estimated_files, independently buildable & testable, zero overlapping estimated_files between parallel slices; include `.control-plane/quality_gates.yaml` in slice-1 when strict static/compatibility rules apply and `deploy/targets.yaml` when deployment targets are requested). "
+            + "2. If the repository is greenfield or requests a multi-component system, decompose into 3 to 6 topologically ordered vertical slices (each <= 5 estimated_files, independently buildable & testable, zero overlapping estimated_files between parallel slices; include `.control-plane/quality_gates.yaml` in slice-1 when strict static/compatibility rules apply and `deploy/targets.yaml` when deployment targets are requested). "
             + "If the repository already exists and the prompt is a scoped follow-up feature/fix/packaging change, produce a single 1-slice plan. "
             + "3. Every slice MUST contain >= 2 concrete acceptance_criteria including explicit boundary/negative unit test requirements. "
             + "4. NEVER emit literal private LAN IPs or secrets — always preserve `${VAR}` placeholders listed in context. "
@@ -345,6 +469,10 @@ class ADKNativeRuntime:
         collected_artifacts: list[ArtifactRef] = []
         tool_call_seq = 0
 
+        artifact_reader = self._registry.get_provider("artifact_reader")
+        if artifact_reader is not None and hasattr(artifact_reader, "configure_from_context_pack"):
+            artifact_reader.configure_from_context_pack(context_pack)
+
         def _exec_tool(canonical_name: str, payload: dict[str, Any]) -> dict[str, Any]:
             nonlocal tool_call_seq
             tool_call_seq += 1
@@ -374,7 +502,16 @@ class ADKNativeRuntime:
                 )
             collected_results.append(res)
             collected_artifacts.extend(res.artifact_refs)
-            return res.model_dump(mode="json")
+            if artifact_reader is not None and res.artifact_refs and hasattr(artifact_reader, "allow_uris"):
+                artifact_reader.allow_uris([r.uri for r in res.artifact_refs])
+            out = res.model_dump(mode="json")
+            remaining = budget.max_tool_calls - tool_call_seq
+            if budget.max_tool_calls >= 10 and 0 < remaining <= max(3, int(budget.max_tool_calls * 0.15)):
+                out["_budget_warning"] = (
+                    f"Only {remaining} tool calls remaining out of {budget.max_tool_calls}; "
+                    "stop exploratory reads, run build/unit tests, and git_commit now."
+                )
+            return out
 
         adk_tools = self._build_adk_tools(profile, _exec_tool)
         scripted_calls, final_payload = self._plan_deterministic_actions(profile, context_pack)
@@ -402,11 +539,17 @@ class ADKNativeRuntime:
             model_escalated = False
 
         role_instruction = _build_role_instruction(profile, context_pack, test_target)
+
+        def _compact_before_model(_callback_context: Any, llm_request: LlmRequest) -> None:
+            compact_adk_llm_request(llm_request)
+            return None
+
         agent = LlmAgent(
             name=f"cp_{profile.value}_agent",
             description=f"Control Plane {profile.value} runtime agent",
             model=model,
             instruction=lambda _ctx, instr=role_instruction: instr,
+            before_model_callback=_compact_before_model,
             tools=adk_tools,
         )
         runner = Runner(
@@ -480,6 +623,7 @@ class ADKNativeRuntime:
                             "epic_id",
                             "detected_toolchain",
                             "is_greenfield",
+                            "retry_delta",
                         }
                     },
                 }
@@ -528,16 +672,77 @@ class ADKNativeRuntime:
             tools.append(FunctionTool(list_files))
 
         if "code_read" in resolved:
-            def code_read(path: str) -> dict[str, Any]:
-                """Read a file inside the isolated ExecutionWorkspace."""
-                return exec_fn("code_read", {"path": path})
+            def code_read(
+                path: str,
+                start_line: int | None = None,
+                end_line: int | None = None,
+            ) -> dict[str, Any]:
+                """Read a bounded line window of a file inside the isolated ExecutionWorkspace (default max 300 lines)."""
+                payload: dict[str, Any] = {"path": path}
+                if start_line is not None:
+                    payload["start_line"] = start_line
+                if end_line is not None:
+                    payload["end_line"] = end_line
+                return exec_fn("code_read", payload)
             tools.append(FunctionTool(code_read))
+
+        if "code_search" in resolved:
+            def code_search(
+                pattern: str,
+                subdir: str = ".",
+                file_glob: str = "",
+                max_results: int = 40,
+            ) -> dict[str, Any]:
+                """Search files inside the workspace for a regex/text pattern without using shell."""
+                payload: dict[str, Any] = {
+                    "pattern": pattern,
+                    "subdir": subdir,
+                    "max_results": max_results,
+                }
+                if file_glob:
+                    payload["file_glob"] = file_glob
+                return exec_fn("code_search", payload)
+            tools.append(FunctionTool(code_search))
 
         if "code_write" in resolved:
             def code_write(path: str, content: str) -> dict[str, Any]:
                 """Write a file inside the isolated ExecutionWorkspace."""
                 return exec_fn("code_write", {"path": path, "content": content})
             tools.append(FunctionTool(code_write))
+
+        if "code_edit" in resolved:
+            def code_edit(
+                path: str,
+                target: str,
+                replacement: str,
+                replace_all: bool = False,
+            ) -> dict[str, Any]:
+                """Surgically replace exact target text in an existing file inside ExecutionWorkspace."""
+                return exec_fn(
+                    "code_edit",
+                    {
+                        "path": path,
+                        "target": target,
+                        "replacement": replacement,
+                        "replace_all": replace_all,
+                    },
+                )
+            tools.append(FunctionTool(code_edit))
+
+        if "read_artifact" in resolved:
+            def read_artifact(
+                uri: str,
+                start_line: int | None = None,
+                end_line: int | None = None,
+            ) -> dict[str, Any]:
+                """Read a bounded line window from an allowlisted s3:// artifact URI (SKILL.md or offloaded logs)."""
+                payload: dict[str, Any] = {"uri": uri}
+                if start_line is not None:
+                    payload["start_line"] = start_line
+                if end_line is not None:
+                    payload["end_line"] = end_line
+                return exec_fn("read_artifact", payload)
+            tools.append(FunctionTool(read_artifact))
 
         if "install_dependencies" in resolved:
             def install_dependencies() -> dict[str, Any]:
@@ -630,7 +835,10 @@ class ADKNativeRuntime:
         builtin_names = {
             "list_files",
             "code_read",
+            "code_search",
             "code_write",
+            "code_edit",
+            "read_artifact",
             "install_dependencies",
             "run_unit_tests",
             "run_static_analysis",
@@ -850,7 +1058,7 @@ class ADKNativeRuntime:
         latest_build_passed: bool | None = None
 
         for tr in tool_results:
-            if tr.tool == "code_write" and tr.status == "ok":
+            if tr.tool in {"code_write", "code_edit"} and tr.status == "ok":
                 path = tr.structured.get("path")
                 if path:
                     if path not in changed_files:

@@ -92,13 +92,14 @@ stateDiagram-v2
 | :--- | :--- | :--- |
 | Domain | Pure Pydantic v2 contracts, URNs (`urn:kfabric:...`), Ontology V1 (`1.0.0`), errors | `src/control_plane/domain/` |
 | Persistence | Single-writer PG store (`version` optimistic lock), checkpoints, telemetry, outbox | `src/control_plane/persistence/` |
-| Memory | Neo4j provider (`LocalDeterministicEmbedder` / `GeminiEmbeddingProvider`), Topology Sync, Binding Gate, Outbox Worker | `src/control_plane/memory/` |
+| Security | 0-LLM RFC 1918 / secret prompt scrubber & local `0o600` `LocalBindingManifest` store | `src/control_plane/security/` |
+| Memory | Neo4j provider, Topology Sync, Binding Gate, `SkillRegistry`, `MarkdownSkillImporter`, built-in contracts | `src/control_plane/memory/` |
 | Retrieval | Closed Cypher templates (multi-tenant `org` + scope), Entity Resolution, Overlay Simulator, Reranker | `src/control_plane/retrieval/` |
-| Context | Role-specific `ContextComposer`, CP compaction (separate from runtime compaction), `PortableCheckpoint` | `src/control_plane/context/` |
-| Runtimes | `RuntimeRouter`, `EffectiveCapabilities`, `ADKNativeRuntime`, programmatic adapters (`antigravity`, `copilot`, `claude_code`, `codex`) | `src/control_plane/runtimes/` |
-| Tools | `LocalBranchWorkspace`, 7 `ToolProvider`s, `ToolRegistry` (offloading + idempotency), `ToolPolicyEngine` (`YAML > Neo4j`) | `src/control_plane/tools/` |
-| Orchestration | State machine, `BudgetEnforcer`, `DelegationGuard` (`D06`), policy engine, `InProcessMessageBus` | `src/control_plane/orchestration/` |
-| Agents | `Supervisor` (bounded loops, failover, warm/cold/cross-runtime resume, deploy/verify) + ADK `root_agent` | `src/control_plane/agents/`, `src/control_plane/agent.py` |
+| Context | Role-specific `ContextComposer` (`retry_delta` + built-in contract hits), CP compaction, `PortableCheckpoint` | `src/control_plane/context/` |
+| Runtimes | `RuntimeRouter`, `EffectiveCapabilities`, `ADKNativeRuntime` (`before_model_callback` compaction), programmatic adapters | `src/control_plane/runtimes/` |
+| Tools | `LocalBranchWorkspace`, self-bounded FS + allowlisted `read_artifact` + `DeclarativeDeployProvider` + `McpToolProvider` | `src/control_plane/tools/` |
+| Orchestration | State machine, `BudgetEnforcer`, `DelegationGuard`, `EpicOrchestrator`, `InProcessMessageBus` | `src/control_plane/orchestration/` |
+| Agents & CLI | `Supervisor`, read-only `EpicPlanner`, `control-plane` CLI (`run`, `deploy`, `skill import`), ADK `root_agent` | `src/control_plane/agents/`, `cli.py`, `agent.py` |
 
 ---
 
@@ -107,6 +108,7 @@ stateDiagram-v2
 | Profile | Default `llm_model` | Reasoning Tier | Token Budget | `required_capabilities` | `ordered_candidates` | `can_spawn` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `supervisor` | `gemini-4-carbon` | `high` | *(orchestrator)* | — | — | Dispatches all lifecycle roles |
+| `planner` | `gemini-4-carbon` | `high` | `48000` | `code_read` | `adk_native`, `claude_code`, `codex`, `antigravity` | `[]` |
 | `developer` | `gemini-4-hydrogen` | `high` | `60000` | `code_read`, `code_write`, `shell`, `git`, `build`, `unit_test` | `antigravity`, `copilot`, `claude_code`, `codex`, `adk_native` | `repository_explorer`, `debugger`, `test_explorer`, `api_specialist` |
 | `qa` | `gemini-3.8-flash` | `standard` | `32000` | `shell`, `build`, `unit_test`, `static_analysis` | `adk_native`, `antigravity`, `copilot`, `claude_code` | `[]` |
 | `reviewer` | `gemini-4-carbon` | `high` | `32000` | `code_read`, `git_diff` | `adk_native`, `claude_code`, `copilot`, `antigravity` | `[]` |
@@ -125,5 +127,5 @@ stateDiagram-v2
   - `adk_native` (`ADKNativeRuntime`): Reference runtime powered by Google ADK (`LlmAgent` + `Runner` + shared `InMemorySessionService`), supporting deterministic scriptable mode and live Gemini API execution.
   - Programmatic external adapters (`src/control_plane/runtimes/adapters/`): `AntigravityRuntime` (`antigravity`), `CopilotRuntime` (`copilot`), `ClaudeCodeRuntime` (`claude_code`), `CodexRuntime` (`codex`). External adapters only report healthy when their programmatic SDK/CLI surface is installed/enabled—never via GUI IDE surface scraping (`ADR-005`).
 - **Tool Providers (`src/control_plane/tools/providers/`):**
-  - Core injected by `Supervisor`: `FilesystemToolProvider` (`code_read`, `code_write`, `list_files`), `GitToolProvider` (`git_status`, `git_diff`, `git_commit`, `git_log`), `ShellBuildTestToolProvider` (`run_command`, `run_build`, `run_unit_tests`, `run_static_analysis`).
-  - Pluggable release & verification providers (`extra_tool_providers`): `ReleaseDeploymentToolProvider` (`deploy_release`, `verify_target_version`, `rollback_release`), `PlaywrightBrowserToolProvider` (`browser_check`), `HttpSmokeToolProvider` (`http_healthcheck`), `ObservabilityToolProvider` (`query_metrics`).
+  - Core injected by `Supervisor`: `FilesystemToolProvider` (`code_read` with line windowing, `code_search`, `code_write`, `code_edit`, `list_files`), `ArtifactReadToolProvider` (ContextPack-allowlisted `read_artifact`), `GitToolProvider` (`git_status`, `git_diff`, `git_commit`), `ShellBuildTestToolProvider` (`run_shell` with `stdin=DEVNULL`, `install_dependencies`, `run_build`, `run_unit_tests`, `run_static_analysis`).
+  - Pluggable release & verification providers (`extra_tool_providers`): `DeclarativeDeployProvider` (`deploy/targets.yaml`), `ReleaseDeploymentToolProvider`, `PlaywrightBrowserToolProvider` (`browser_check`), `HttpSmokeToolProvider` (`http_healthcheck`), `ObservabilityToolProvider` (`query_metrics`), and `McpToolProvider`.

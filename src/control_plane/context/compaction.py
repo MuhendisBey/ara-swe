@@ -32,9 +32,10 @@ def compact_context_pack(pack: ContextPack) -> ContextPack:
         current.simulated_impact = current.simulated_impact[:10]
         tokens = estimate_context_pack_tokens(current)
 
-    # 3. Trim extra debug fields if still above budget, preserving essential refs & findings
+    # 3. Trim extra debug fields if still above budget, preserving essential retry_delta, refs & findings
     if tokens > current.token_budget and current.extra:
-        current.extra = {}
+        retry_delta = current.extra.get("retry_delta")
+        current.extra = {"retry_delta": retry_delta} if retry_delta is not None else {}
         tokens = estimate_context_pack_tokens(current)
 
     return current.model_copy(update={"estimated_tokens": tokens, "compacted": True})

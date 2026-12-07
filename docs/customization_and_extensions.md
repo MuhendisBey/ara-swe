@@ -178,3 +178,11 @@ To connect a new programmatic runtime:
   - `ShellBuildTestToolProvider.run_static_analysis` automatically runs any detected `.control-plane/quality_gates.yaml` after the language toolchain linter/typechecker and emits exact `file_path:line` `FindingItem`s on failure.
   - Ready-to-copy example for Tizen 6.5 / Chromium 85 targets: `config/quality_gates/tizen_chromium85.example.yaml`.
 - **Reviewer Criteria Traceability (`src/control_plane/runtimes/review_gates.py`):** In live LLM mode, Reviewer must output a `criteria_results` array (`[{"criterion": ..., "status": "PASS|FAIL", "evidence": "..."}]`) mapping every entry in `acceptance_criteria` to concrete file/test evidence (and rejecting missing boundary/negative edge-case unit tests). Omitted, incomplete, unevidenced, or failing criteria deterministically force `Verdict.CHANGES_REQUESTED`.
+
+---
+
+## 9. Built-In Schema Contracts, `SKILL.md` Progressive Disclosure & In-Turn Efficiency (`V1.2`)
+
+- **Built-In Schema Contracts (`src/control_plane/memory/builtin_contracts.py`):** When task objectives or repository paths touch `deploy/targets.yaml` or `.control-plane/quality_gates.yaml`, `ContextComposer` and `EpicPlanner` deterministically prepend canonical contract `Rule` entries (`DeployTargetsFile` / `QualityGatesFile`) so agents never guess `extra="forbid"` keys.
+- **Markdown `SKILL.md` Importer (`src/control_plane/memory/skill_importer.py`):** External/community `SKILL.md` folders (frontmatter `name`, `description`, `required_bindings` plus sibling `scripts/` and `references/`) can be imported via `python -m control_plane.cli skill import <path-to-SKILL.md> [--repo <name>]`. Only a compact summary enters Neo4j (`MemoryType.PROCEDURE` gated by `ADR-017` `LocalBindingManifest`), while full instructions and scripts live in MinIO and can be read incrementally via the `ContextPack`-allowlisted `read_artifact` tool (`tools/providers/artifact_reader.py`).
+- **Tool Ergonomics & Sliding-Window Compaction:** Self-bounded tools (`code_read(start_line, end_line)`, `code_search`, `read_artifact`, plus `code_edit`) keep agent navigation concise without triggering `ToolRegistry`'s 256-char offload cliff, while `compact_adk_llm_request` (`before_model_callback`) trims stale `FunctionResponse` payloads older than the latest 4 tool calls.

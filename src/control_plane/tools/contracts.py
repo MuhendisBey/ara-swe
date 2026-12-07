@@ -21,6 +21,7 @@ class ToolDefinition(BaseModel):
     description: str
     requires_idempotency_key: bool = False
     mutating: bool = False
+    self_bounded_output: bool = False
 
 
 class ToolExecutionContext(BaseModel):

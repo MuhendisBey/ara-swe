@@ -30,6 +30,7 @@ from control_plane.domain.errors import (
     WorkspaceSecurityError,
 )
 from control_plane.domain.task_state import RepositoryRef, TaskIdentity, TaskRequest, TaskState
+from control_plane.memory.builtin_contracts import seed_builtin_contracts
 from control_plane.memory.contracts import (
     EvidenceRef,
     MemoryCandidate,
@@ -377,6 +378,7 @@ class EpicOrchestrator:
         explicit_bindings: dict[str, str] | None = None,
         artifact_version: str = "0.1.0",
         resume_from: str | None = None,
+        resume_verification: bool = False,
         state_file: Path | None = None,
         precomputed_plan: EpicPlan | None = None,
         epic_id: str | None = None,
@@ -399,7 +401,7 @@ class EpicOrchestrator:
 
         # Resume snapshot loading (if resuming from a prior run state_file)
         saved_state: dict[str, Any] = {}
-        if resume_from and state_file is not None and state_file.is_file():
+        if (resume_from or resume_verification) and state_file is not None and state_file.is_file():
             saved_state = json.loads(state_file.read_text(encoding="utf-8"))
 
         resolved_epic_id = epic_id or saved_state.get("epic_id") or (
@@ -425,7 +427,7 @@ class EpicOrchestrator:
         planner_tokens = 0
         if precomputed_plan is not None:
             plan = precomputed_plan
-        elif resume_from and "plan" in saved_state:
+        elif (resume_from or resume_verification) and "plan" in saved_state:
             plan = EpicPlan.model_validate(saved_state["plan"])
         else:
             retrieved_hits = []
@@ -532,7 +534,7 @@ class EpicOrchestrator:
                 total_tokens_used=planner_tokens,
             )
 
-        # Step 4: Seed ExtractedRules into Neo4j with wildcard RepositoryValidity
+        # Step 4: Seed ExtractedRules + built-in Control Plane schema contracts into Neo4j
         seeded_urns = list(saved_state.get("seeded_rule_urns") or [])
         if not seeded_urns:
             seeded_urns = self._seed_extracted_rules(
@@ -540,20 +542,39 @@ class EpicOrchestrator:
                 repo_ref=normalized_ref,
                 prompt_evidence=prompt_evidence,
             )
+            seeded_urns.extend(
+                seed_builtin_contracts(
+                    self._neo4j,
+                    self._artifacts,
+                    org=normalized_ref.org,
+                    domain=normalized_ref.domain,
+                    team=normalized_ref.team,
+                )
+            )
 
         # Step 5: Ensure target repository is initialized cleanly
         if normalized_ref.bootstrap_if_empty:
             _ensure_target_repo_initialized(repo_dir, base_branch=normalized_ref.base_branch)
 
         ordered_ids = [s.slice_id for s in ordered_slices]
+        effective_resume_from = resume_from
+        if resume_verification and effective_resume_from is None:
+            for raw_rec in saved_state.get("slices", []):
+                st_val = str(raw_rec.get("workflow_state") or "")
+                if st_val not in {WorkflowState.APPROVED.value, WorkflowState.COMPLETED.value}:
+                    effective_resume_from = str(raw_rec.get("slice_id"))
+                    break
+            if effective_resume_from is None:
+                effective_resume_from = ordered_ids[0]
+
         start_idx = 0
-        if resume_from is not None:
-            if resume_from not in ordered_ids:
+        if effective_resume_from is not None:
+            if effective_resume_from not in ordered_ids:
                 raise EpicPlanValidationError(
-                    f"--resume-from slice {resume_from!r} not found in plan slices {ordered_ids}",
-                    details={"resume_from": resume_from, "available_slices": ordered_ids},
+                    f"--resume-from slice {effective_resume_from!r} not found in plan slices {ordered_ids}",
+                    details={"resume_from": effective_resume_from, "available_slices": ordered_ids},
                 )
-            start_idx = ordered_ids.index(resume_from)
+            start_idx = ordered_ids.index(effective_resume_from)
 
         prior_records_by_slice: dict[str, SliceExecutionRecord] = {}
         for raw_rec in saved_state.get("slices", []):
@@ -607,6 +628,16 @@ class EpicOrchestrator:
             qa_dec = (slice_qa_decisions or {}).get(sl.slice_id)
             rev_dec = (slice_review_decisions or {}).get(sl.slice_id)
 
+            inherit_branch: str | None = None
+            skip_dev = False
+            if resume_verification and idx == start_idx:
+                prior = prior_records_by_slice.get(sl.slice_id)
+                if prior and prior.branch_name:
+                    chk = _run_git(repo_dir, "rev-parse", "--verify", prior.branch_name, check=False)
+                    if chk.returncode == 0:
+                        inherit_branch = prior.branch_name
+                        skip_dev = True
+
             if should_deploy:
                 manifest, extra_providers, resolved_hc = self._resolve_deploy_providers(
                     repo_dir=repo_dir,
@@ -634,6 +665,8 @@ class EpicOrchestrator:
                     max_tokens=max_tokens_per_slice,
                     artifact_version=artifact_version,
                     environment=str(deploy_env),
+                    inherit_from_branch=inherit_branch,
+                    skip_initial_developer=skip_dev,
                 )
                 expected_ok_state = WorkflowState.COMPLETED
             else:
@@ -651,6 +684,8 @@ class EpicOrchestrator:
                     qa_decisions=qa_dec,
                     review_decisions=rev_dec,
                     max_tokens=max_tokens_per_slice,
+                    inherit_from_branch=inherit_branch,
+                    skip_initial_developer=skip_dev,
                 )
                 expected_ok_state = WorkflowState.APPROVED
 

@@ -17,6 +17,10 @@ from control_plane.domain.epic import EpicPlan, PlannedSlice
 from control_plane.domain.errors import EpicPlanValidationError, WorkspaceSecurityError
 from control_plane.domain.messages import InvocationBudget
 from control_plane.domain.task_state import RepositoryRef
+from control_plane.memory.builtin_contracts import (
+    contract_paths_present,
+    match_builtin_contract_hits,
+)
 from control_plane.memory.contracts import MemoryHit
 from control_plane.observability.telemetry import record_agent_telemetry
 from control_plane.persistence.postgres_state import PostgresStateStore
@@ -26,6 +30,7 @@ from control_plane.runtimes.contracts import AgentResult, ContextPack, WorkerRun
 from control_plane.runtimes.router import RuntimeRouter
 from control_plane.runtimes.session_metadata import RuntimeSessionRegistry
 from control_plane.tools.policy import Neo4jPolicyRule, ToolPolicyEngine
+from control_plane.tools.providers.artifact_reader import ArtifactReadToolProvider
 from control_plane.tools.providers.filesystem import FilesystemToolProvider
 from control_plane.tools.registry import ToolRegistry
 from control_plane.tools.workspace import CommandResult, WorkspaceInfo
@@ -287,6 +292,8 @@ class EpicPlanner:
         policy_engine = ToolPolicyEngine()
         registry = ToolRegistry(policy_engine, artifact_store=self._artifacts)
         registry.register_provider(FilesystemToolProvider(workspace, self._artifacts))
+        if self._artifacts is not None:
+            registry.register_provider(ArtifactReadToolProvider(self._artifacts))
 
         session_registry = RuntimeSessionRegistry()
         for ext_rt in self._external_runtimes.values():
@@ -309,7 +316,17 @@ class EpicPlanner:
         planner_cfg = load_profile_config(AgentProfileName.PLANNER)
         route = router.select_runtime(planner_cfg, neo4j_policies=self._neo4j_policies)
 
-        retrieval_resp = RetrievalResponse(hits=list(retrieved_knowledge or []))
+        base_hits = list(retrieved_knowledge or [])
+        builtin_hits = match_builtin_contract_hits(
+            [scrubbed_prompt, *files[:150], *contract_paths_present(repo_ref.repo_path)],
+            org=repo_ref.org,
+            domain=repo_ref.domain,
+            team=repo_ref.team,
+        )
+        if builtin_hits:
+            seen_ids = {h.entry.memory_id for h in base_hits}
+            base_hits = [h for h in builtin_hits if h.entry.memory_id not in seen_ids] + base_hits
+        retrieval_resp = RetrievalResponse(hits=base_hits)
         pack = ContextPack(
             task_id=task_id_for_telemetry or resolved_epic_id,
             correlation_id=f"corr-{resolved_epic_id}",

@@ -82,10 +82,12 @@ class LocalBranchWorkspace:
         forbidden_patterns: list[str] | None = None,
         protected_branches: set[str] | None = None,
         bootstrap_if_empty: bool = True,
+        start_point: str | None = None,
     ) -> None:
         self._root = Path(repo_path).resolve()
         self._task_id = task_id
         self._base_branch = base_branch
+        self._start_point = start_point or base_branch
         self._branch_name = f"agent/task-{task_id}"
         self._protected_branches = set(protected_branches or {"main", "master"})
         self._write_lock = threading.Lock()
@@ -198,7 +200,7 @@ class LocalBranchWorkspace:
             if existing:
                 self._run_git("checkout", self._branch_name)
             else:
-                self._run_git("checkout", "-b", self._branch_name, self._base_branch)
+                self._run_git("checkout", "-b", self._branch_name, self._start_point)
 
     def _assert_not_protected_branch(self) -> None:
         branch = self._current_branch()

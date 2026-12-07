@@ -12,7 +12,7 @@ from typing import Any
 
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.config import ControlPlaneSettings
-from control_plane.domain.enums import Verdict, WorkflowState
+from control_plane.domain.enums import Capability, Verdict, WorkflowState
 from control_plane.domain.epic import EpicPlan
 from control_plane.domain.task_state import RepositoryRef
 from control_plane.memory.providers.neo4j_graph import (
@@ -20,9 +20,11 @@ from control_plane.memory.providers.neo4j_graph import (
     build_embedding_provider,
 )
 from control_plane.memory.providers.schema import apply_neo4j_schema, create_neo4j_driver
+from control_plane.memory.skill_importer import MarkdownSkillImporter
 from control_plane.orchestration.epic_orchestrator import EpicOrchestrator
 from control_plane.persistence.postgres_state import PostgresStateStore
 from control_plane.retrieval.retrieval_api import RetrievalAPI
+from control_plane.security.binding_extractor import load_local_binding_manifest
 
 
 def _parse_kv_pairs(pairs: list[str] | None) -> dict[str, str]:
@@ -98,6 +100,11 @@ def build_parser() -> argparse.ArgumentParser:
     merge_grp.add_argument("--no-auto-merge", dest="auto_merge", action="store_false", help="Leave approved work on agent/task branches.")
     run_p.set_defaults(auto_merge=True)
     run_p.add_argument("--resume-from", default=None, help="Resume epic execution starting at slice_id.")
+    run_p.add_argument(
+        "--resume-verification",
+        action="store_true",
+        help="When resuming a slice with committed work on its branch, skip Developer and resume at QA->Reviewer.",
+    )
     run_p.add_argument("--state-file", type=Path, default=None, help="Path to persistent epic state JSON file.")
     run_p.add_argument("--deploy-env", default=None, help="Optional target environment from deploy/targets.yaml to run on the final slice.")
     run_p.add_argument("--max-tokens", type=int, default=2_500_000, help="Per-slice token budget (default: 2500000).")
@@ -114,6 +121,28 @@ def build_parser() -> argparse.ArgumentParser:
     dep_p.add_argument("--healthcheck-url", default=None, help="Optional healthcheck URL override.")
     dep_p.add_argument("--artifact-version", default="0.1.0", help="Artifact version to deploy (default: 0.1.0).")
     dep_p.add_argument("--no-auto-rollback", action="store_true", help="Disable automatic rollback on verification failure.")
+
+    skill_p = sub.add_parser("skill", help="Manage Neo4j-backed reusable Markdown skills.")
+    skill_sub = skill_p.add_subparsers(dest="skill_command", required=True)
+    imp_p = skill_sub.add_parser(
+        "import",
+        help="Import a standard SKILL.md (plus scripts/references) into MinIO + Neo4j Procedure with Binding Gate.",
+    )
+    imp_p.add_argument("skill_md_path", type=Path, help="Path to SKILL.md file.")
+    imp_p.add_argument("--org", default="default-org", help="Organization namespace.")
+    imp_p.add_argument("--domain", default="software-engineering", help="Domain namespace.")
+    imp_p.add_argument("--team", default="core-platform", help="Team namespace.")
+    imp_p.add_argument("--repo", default="*", help="Target repository applicability ('*' for global).")
+    imp_p.add_argument("--bindings-file", type=Path, default=None, help="Optional LocalBindingManifest YAML.")
+    imp_p.add_argument(
+        "--set",
+        dest="set_bindings",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Explicit binding parameter override (repeatable).",
+    )
+    imp_p.add_argument("--report-out", type=Path, default=None, help="Optional path to write JSON import report.")
 
     return parser
 
@@ -174,8 +203,8 @@ async def _run_command(args: argparse.Namespace, settings: ControlPlaneSettings,
         raw_prompt = args.prompt
     elif args.prompt_file is not None:
         raw_prompt = args.prompt_file.expanduser().read_text(encoding="utf-8")
-    elif args.resume_from is not None and args.state_file is not None:
-        raw_prompt = f"Resume epic execution from slice {args.resume_from}"
+    elif (args.resume_from is not None or args.resume_verification) and args.state_file is not None:
+        raw_prompt = f"Resume epic execution from slice {args.resume_from or 'pending'}"
     elif precomputed_plan is not None:
         raw_prompt = f"Execute approved plan {precomputed_plan.epic_id}"
     else:
@@ -199,6 +228,7 @@ async def _run_command(args: argparse.Namespace, settings: ControlPlaneSettings,
             explicit_bindings=explicit_bindings or None,
             artifact_version=args.artifact_version,
             resume_from=args.resume_from,
+            resume_verification=args.resume_verification,
             state_file=args.state_file,
             precomputed_plan=precomputed_plan,
         )
@@ -239,12 +269,67 @@ async def _deploy_command(args: argparse.Namespace, settings: ControlPlaneSettin
     return 0 if record.workflow_state == WorkflowState.COMPLETED else 1
 
 
+def _skill_import_command(args: argparse.Namespace, settings: ControlPlaneSettings) -> int:
+    driver = create_neo4j_driver(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+    apply_neo4j_schema(driver, vector_dimensions=settings.embedding_dimensions)
+    embedder = build_embedding_provider(settings)
+    neo4j_provider = Neo4jMemoryProvider(
+        driver,
+        embedder=embedder,
+        org=args.org,
+        domain=args.domain,
+        team=args.team,
+    )
+    minio = MinioArtifactStore(
+        endpoint=settings.minio_endpoint,
+        access_key=settings.minio_access_key,
+        secret_key=settings.minio_secret_key,
+        bucket=settings.minio_bucket,
+        secure=settings.minio_secure,
+    )
+    minio.ensure_bucket()
+    manifest = (
+        load_local_binding_manifest(args.bindings_file, repo_name=args.repo)
+        if args.bindings_file is not None
+        else None
+    )
+    explicit_bindings = _parse_kv_pairs(args.set_bindings)
+    importer = MarkdownSkillImporter(
+        neo4j_provider,
+        minio,
+        org=args.org,
+        domain=args.domain,
+        team=args.team,
+    )
+    try:
+        imported = importer.import_skill_md(
+            args.skill_md_path,
+            repository=args.repo,
+            local_binding_manifest=manifest,
+            explicit_bindings=explicit_bindings or None,
+            available_capabilities=set(Capability),
+            activate=True,
+        )
+    finally:
+        driver.close()
+    out_json = imported.model_dump_json(indent=2)
+    _write_json_if_requested(args.report_out, out_json)
+    print(out_json)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     settings = ControlPlaneSettings()
-    effective_llm_mode = args.llm_mode or settings.llm_mode
 
+    if args.command == "skill":
+        if args.skill_command == "import":
+            return _skill_import_command(args, settings)
+        parser.error(f"Unknown skill subcommand {args.skill_command!r}")
+        return 2
+
+    effective_llm_mode = args.llm_mode or settings.llm_mode
     if effective_llm_mode == "gemini" and not os.getenv("GEMINI_API_KEY"):
         print(
             "Error: CONTROL_PLANE_LLM_MODE is 'gemini' but GEMINI_API_KEY is not set. "

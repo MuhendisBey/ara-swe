@@ -166,6 +166,42 @@ Then run `apply_neo4j_schema(driver, vector_dimensions=768)` (done automatically
 control-plane/.venv/bin/python -c "from control_plane.agent import root_agent; print(root_agent.name)"
 ```
 
+### Mode E — Unified CLI (`control-plane run`, `deploy`, and `skill import`) (`ADR-021` / `V1.2`)
+Run autonomous master-prompt epics, standalone declarative deployments, or `SKILL.md` imports without writing custom runner scripts:
+
+```bash
+# 1. Scrub RFC 1918 LAN IPs/secrets into ~/.control-plane/bindings/<repo>.yaml (0600) & plan only
+PYTHONPATH=src .venv/bin/python -m control_plane.cli run \
+  --repo-dir /path/to/target-repo \
+  --prompt-file master_prompt.md \
+  --plan-only \
+  --plan-out epic_plan.json
+
+# 2. Execute approved plan with auto-merge (or resume at QA/Reviewer with --resume-verification)
+PYTHONPATH=src .venv/bin/python -m control_plane.cli run \
+  --repo-dir /path/to/target-repo \
+  --prompt-file master_prompt.md \
+  --plan-file epic_plan.json \
+  --auto-merge \
+  --max-tokens 2500000
+
+# Resume verification directly on committed branch work without re-running Developer
+PYTHONPATH=src .venv/bin/python -m control_plane.cli run \
+  --repo-dir /path/to/target-repo \
+  --state-file ~/.control-plane/epics/target-repo/<epic_id>_state.json \
+  --resume-verification
+
+# 3. Standalone deploy/verify via deploy/targets.yaml + auto-detected 0600 bindings
+PYTHONPATH=src .venv/bin/python -m control_plane.cli deploy \
+  --repo-dir /path/to/target-repo \
+  --env local_preview \
+  --artifact-version 0.1.0
+
+# 4. Import an external SKILL.md bundle into Neo4j Procedure + MinIO (progressive disclosure)
+PYTHONPATH=src .venv/bin/python -m control_plane.cli skill import /path/to/my-skill/SKILL.md \
+  --org default-org --domain software-engineering --team core-platform --repo "*"
+```
+
 ---
 
 ## 4. Dual-Repository GitOps Deployment (`../control-plane-ops/`)
