@@ -16,6 +16,11 @@ This roadmap tracks the **4 architectural objectives** in priority order (Object
 - **Verification Summary:**
   - Unit suites (`tests/unit/test_v1_3_treesitter_topology.py`, `tests/unit/test_v1_3_polyglot_toolchains.py`) and tenant-scoped live Docker/Neo4j/PostgreSQL/MinIO integration suite (`tests/integration/test_v1_3_polyglot_expansion.py`) verify cross-language `TopologySyncWorker` -> Neo4j ingestion, zero-mutation `EphemeralOverlaySimulator` (`SIMULATED_IMPACT`), and end-to-end greenfield `C++` (`gcc:14-bookworm`) and `Rust` (`rust:1-slim-bookworm`) `Supervisor.run_full_lifecycle` runs with zero host toolchain pollution and preserved live pilot data.
 
+### Follow-Up Backlog — Objective 1.1: Java & JavaScript Expansion
+- **JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`):** `TypeScriptTopologyExtractor` currently scans only `(".ts", ".tsx")`; extend extraction (via `TypeScriptTopologyExtractor` or `tree-sitter-javascript`) to index pure/hybrid JavaScript modules, CommonJS `require()` / `module.exports`, and JS test files (`TypeScriptToolchainAdapter` already executes Node/npm/Vitest/Jest/ESLint). Optionally upgrade `TypeScriptTopologyExtractor` from regex to `tree-sitter-typescript` for complex re-export edge cases.
+- **Java (`.java`, `pom.xml`, `build.gradle` / `build.gradle.kts`):** Add `tree-sitter-java` support to `TreeSitterTopologyExtractor` (`package`/`import` edges, `public class`/`interface`/`record`/`enum` interfaces, JUnit `*Test.java` tests), extend `TopologySyncWorker._extract_dependencies` for Maven/Gradle manifests, and implement a `shell=False` Docker-isolated `JavaToolchainAdapter` (e.g., `maven:3.9-eclipse-temurin-21` / Gradle).
+- **Already Covered (No Action Needed):** `Python` (`PythonTopologyExtractor` using stdlib `ast.parse` + `PythonToolchainAdapter`) and `TypeScript/Tizen` (`TypeScriptTopologyExtractor` + `TypeScriptToolchainAdapter`).
+
 ---
 
 ## Objective 2 — Live External MCP Server Integration (`ADR-020`)
