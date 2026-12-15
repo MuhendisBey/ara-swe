@@ -1,19 +1,20 @@
-# Architectural Roadmap (`V1.2+` Next Horizon)
+# Architectural Roadmap (`V1.3+` Next Horizon)
 
-> **Baseline State:** Increments `I0`–`I8`, `V1.1` (`ADR-019`, `ADR-020`, `ADR-021`), and `V1.2` (ADK in-turn `before_model_callback` compaction, wide-block `code_read`/`code_search`/`code_edit`/`read_artifact`, `retry_delta` tightening, `--resume-verification`, built-in config contract rules, `MarkdownSkillImporter`, and `deploy_and_verify` telemetry) are complete and verified.
+> **Baseline State:** Increments `I0`–`I8`, `V1.1` (`ADR-019`, `ADR-020`, `ADR-021`), `V1.2` (ADK in-turn `before_model_callback` compaction, wide-block `code_read`/`code_search`/`code_edit`/`read_artifact`, `retry_delta` tightening, `--resume-verification`, built-in config contract rules, `MarkdownSkillImporter`, and `deploy_and_verify` telemetry), and `V1.3` (**Objective 1 — Universal Polyglot Expansion** for `Rust`, `C`, `C++`, `Bash`, and `Perl`) are complete and verified.
 
-This roadmap tracks the **next 4 architectural objectives** in priority order.
+This roadmap tracks the **4 architectural objectives** in priority order (Objective 1 complete; Objectives 2–4 active).
 
 ---
 
-## Objective 1 — Universal Polyglot Expansion (`ADR-019` Next Horizon)
+## Objective 1 — Universal Polyglot Expansion (`ADR-019` Next Horizon) — **Completed (`V1.3`)**
+- **Status:** `[x] Complete (V1.3)`
 - **Goal:** Extend static topology extraction and isolated build/test/lint execution beyond `Python` and `TypeScript/Tizen`.
-- **Scope:**
-  - Implement a universal `TreeSitterTopologyExtractor` supporting `Rust`, `C`, `C++`, `Bash`, and `Perl` alongside the existing Python AST and TypeScript extractors.
-  - Add corresponding `ToolchainAdapter` implementations in `src/control_plane/tools/toolchain/` with optional Docker container isolation (`CONTROL_PLANE_DOCKER_TOOLCHAIN=true`) and `shell=False` `argv` execution.
-  - Validate cross-language `TopologySyncWorker` -> Neo4j graph ingestion and `EphemeralOverlaySimulator` (`SIMULATED_IMPACT`) behavior on polyglot repositories.
-- **Exit Criteria:**
-  - Unit and integration tests cover `TreeSitterTopologyExtractor` and at least one new compiled/systems toolchain (`Rust` or `C/C++`) end-to-end without host toolchain pollution.
+- **Delivered Scope:**
+  - Implemented `TreeSitterTopologyExtractor` (`extractor_id="treesitter_polyglot"`, `src/control_plane/memory/extractors/treesitter_extractor.py`) supporting `Rust` (including crate/module imports and inline `#[cfg(test)]` / `#[test]` targets), `C`, `C++` (paired header/source propagation and `#include` edges), `Bash` (`source`/`.` edges and `.bats`/test scripts), and `Perl` (`package`/`sub` interfaces, `use`/`require` edges, and `t/*.t` tests) alongside the Python AST and TypeScript/Tizen extractors.
+  - Extended `TopologySyncWorker._extract_dependencies` (`src/control_plane/memory/topology_sync.py`) to index dependencies from `Cargo.toml`, `CMakeLists.txt` (`find_package`), `vcpkg.json`, and `cpanfile` in addition to `pyproject.toml` and `package.json`.
+  - Added five `shell=False` `argv` `ToolchainAdapter` implementations (`RustToolchainAdapter`, `CToolchainAdapter`, `CppToolchainAdapter`, `BashToolchainAdapter`, `PerlToolchainAdapter`) plus shared Docker isolation (`src/control_plane/tools/toolchains/docker_runner.py`, `CONTROL_PLANE_DOCKER_TOOLCHAIN=true`) enforcing `workspace.resolve_path(target)` path-jail checks and non-root container UID/GID execution.
+- **Verification Summary:**
+  - Unit suites (`tests/unit/test_v1_3_treesitter_topology.py`, `tests/unit/test_v1_3_polyglot_toolchains.py`) and tenant-scoped live Docker/Neo4j/PostgreSQL/MinIO integration suite (`tests/integration/test_v1_3_polyglot_expansion.py`) verify cross-language `TopologySyncWorker` -> Neo4j ingestion, zero-mutation `EphemeralOverlaySimulator` (`SIMULATED_IMPACT`), and end-to-end greenfield `C++` (`gcc:14-bookworm`) and `Rust` (`rust:1-slim-bookworm`) `Supervisor.run_full_lifecycle` runs with zero host toolchain pollution and preserved live pilot data.
 
 ---
 

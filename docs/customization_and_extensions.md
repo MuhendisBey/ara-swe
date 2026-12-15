@@ -1,4 +1,4 @@
-# Customization & Extension Guide (`v1.2 Reconciled`)
+# Customization & Extension Guide (`v1.3 Reconciled`)
 
 This guide explains every supported extension surface in the Control Plane: agent profiles, LLM/embedding settings, Hard-Ceiling policies, `ToolProvider` plugins (including MCP wrappers), programmatic external runtimes, Cypher retrieval templates, and memory governance rules.
 
@@ -33,7 +33,13 @@ Each specialist profile is declared as a standalone YAML file validated by `Prof
 | `POSTGRES_DSN` | `postgresql://control_plane:control_plane_local_dev@127.0.0.1:5432/control_plane` | Operational PostgreSQL store DSN |
 | `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD` | `bolt://127.0.0.1:7687` / `neo4j` / `neo4j_local_dev` | Neo4j Knowledge Graph connection |
 | `MINIO_ENDPOINT` / `MINIO_BUCKET` / `MINIO_SECURE` | `127.0.0.1:9000` / `control-plane-artifacts` / `false` | Object storage endpoint |
-| `CONTROL_PLANE_DOCKER_TOOLCHAIN` | `"false"` | Set `"true"` to execute TypeScript/Node toolchains (`npm`/`tsc`/`vite`/`vitest`) inside `node:20-bookworm-slim` instead of host binaries |
+| `CONTROL_PLANE_DOCKER_TOOLCHAIN` | `"false"` | Set `"true"` (`1`/`true`/`yes`) to run polyglot build/test/static-analysis commands inside isolated non-root Docker containers (`docker run --rm --init`) instead of host binaries |
+| `CONTROL_PLANE_NODE_IMAGE` | `"node:20-bookworm-slim"` | Docker image used by `TypeScriptToolchainAdapter` when `CONTROL_PLANE_DOCKER_TOOLCHAIN=true` |
+| `CONTROL_PLANE_RUST_IMAGE` | `"rust:1-slim-bookworm"` | Docker image used by `RustToolchainAdapter` when `CONTROL_PLANE_DOCKER_TOOLCHAIN=true` (`CARGO_HOME=/tmp/cargo`) |
+| `CONTROL_PLANE_C_IMAGE` | `"gcc:14-bookworm"` | Docker image used by `CToolchainAdapter` when `CONTROL_PLANE_DOCKER_TOOLCHAIN=true` |
+| `CONTROL_PLANE_CPP_IMAGE` | `"gcc:14-bookworm"` | Docker image used by `CppToolchainAdapter` when `CONTROL_PLANE_DOCKER_TOOLCHAIN=true` |
+| `CONTROL_PLANE_BASH_IMAGE` | `"debian:bookworm-slim"` | Docker image used by `BashToolchainAdapter` when `CONTROL_PLANE_DOCKER_TOOLCHAIN=true` |
+| `CONTROL_PLANE_PERL_IMAGE` | `"perl:5.40-slim"` | Docker image used by `PerlToolchainAdapter` when `CONTROL_PLANE_DOCKER_TOOLCHAIN=true` |
 
 ---
 
@@ -153,13 +159,20 @@ To connect a new programmatic runtime:
 
 ---
 
-## 6. Polyglot Toolchains, Topology Extractors & Greenfield Bootstrap (`ADR-019`)
+## 6. Polyglot Toolchains, Topology Extractors & Greenfield Bootstrap (`ADR-019`, `V1.1`–`V1.3`)
 
-- **Toolchain Selection (`src/control_plane/tools/toolchains/`):** `ShellBuildTestToolProvider` delegates `install_dependencies`, `run_build`, `run_unit_tests`, and `run_static_analysis` to `ToolchainRegistry`:
-  - Built-in adapters: `PythonToolchainAdapter` (`.venv/bin/python` preference + AST + `pytest`) and `TypeScriptToolchainAdapter` (`tsc --noEmit`, Vitest/Jest/`npm test`, ESLint/`tsc` fallback, `npm ci`/`npm install`, plus Tizen `config.xml` XML check and optional `tizen build-web`).
-  - Set `RepositoryRef(toolchain="typescript" | "tizen" | "python", ...)` to override auto-detection, or register a custom `ToolchainAdapter` implementation in `ToolchainRegistry`.
-- **Topology Extractors (`src/control_plane/memory/extractors/`):** `TopologySyncWorker` runs all matching `TopologyExtractor` plugins in `TopologyExtractorRegistry` (`PythonTopologyExtractor` and `TypeScriptTopologyExtractor`, covering `.ts`/`.tsx`, `tsconfig.json` path aliases, `*.test.ts`/`*.spec.ts`, and Tizen `config.xml`).
-- **Greenfield Repositories:** `RepositoryRef.bootstrap_if_empty` defaults to `True`, allowing `LocalBranchWorkspace` to initialize an empty directory (or unborn Git repo) on `base_branch` with an anchor commit before isolating edits on `agent/task-<task_id>`. Directories containing nested `.git` child repositories (umbrella workspaces) are strictly rejected.
+- **Toolchain Selection & Docker Container Isolation (`src/control_plane/tools/toolchains/`):** `ShellBuildTestToolProvider` delegates `install_dependencies`, `run_build`, `run_unit_tests`, and `run_static_analysis` to `ToolchainRegistry`. Every built-in adapter executes strictly via `workspace.run_argv` (`shell=False`), validates `workspace.resolve_path(target)` against path-jail traversal, and supports non-root container isolation (`CONTROL_PLANE_DOCKER_TOOLCHAIN=true` via `docker_runner.py`):
+  - `PythonToolchainAdapter` (`toolchain="python"`, alias `"py"`): `.venv/bin/python` preference, AST syntax compile check, `pytest`, and `ruff` / AST fallback.
+  - `TypeScriptToolchainAdapter` (`toolchain="typescript"`, aliases `"tizen"`, `"ts"`, `"node"`; image `CONTROL_PLANE_NODE_IMAGE`): `tsc --noEmit`, Vitest/Jest/`npm test`, ESLint/`tsc` fallback, `npm ci`/`npm install`, plus Tizen `config.xml` XML check and optional `tizen build-web`.
+  - `RustToolchainAdapter` (`toolchain="rust"`, aliases `"rs"`, `"cargo"`; image `CONTROL_PLANE_RUST_IMAGE` with `CARGO_HOME=/tmp/cargo`): skips `cargo fetch` cleanly when `Cargo.toml` declares zero external dependencies, builds with `cargo build --all-targets`, tests via `cargo test` (or `cargo test --test <stem>`), and runs `cargo clippy --all-targets -- -D warnings` with `cargo check --all-targets` fallback.
+  - `CToolchainAdapter` (`toolchain="c"`; image `CONTROL_PLANE_C_IMAGE`) and `CppToolchainAdapter` (`toolchain="cpp"`, aliases `"c++"`, `"cxx"`, `"cmake"`; image `CONTROL_PLANE_CPP_IMAGE`): support `CMakeLists.txt` (`cmake`/`ctest`), `Makefile` (`make`), and zero-config direct `gcc` (`-std=c11`) / `g++` (`-std=c++20`) builds & test runners staged under `.control-plane-build/`, plus `cppcheck` or `-fsyntax-only -Wall -Wextra -Werror` static analysis.
+  - `BashToolchainAdapter` (`toolchain="bash"`, aliases `"sh"`, `"shell"`; image `CONTROL_PLANE_BASH_IMAGE`): `bash -n` syntax builds, `bats` or `bash <test_script.sh>` test execution, and `shellcheck` with `bash -n` fallback.
+  - `PerlToolchainAdapter` (`toolchain="perl"`, alias `"pl"`; image `CONTROL_PLANE_PERL_IMAGE`): optional `cpanm --installdeps --notest .`, `perl -Ilib -c` compile checks, `prove -l` or `perl -Ilib <test.t>` unit tests, and `perlcritic` with `perl -Ilib -Mstrict -Mwarnings -c` fallback.
+  - Set `RepositoryRef(toolchain="rust" | "cpp" | "c" | "bash" | "perl" | "typescript" | "tizen" | "python", ...)` to override manifest/extension auto-detection, or register custom `ToolchainAdapter` implementations in `ToolchainRegistry`.
+- **Topology Extractors & Manifest Dependencies (`src/control_plane/memory/extractors/`, `topology_sync.py`):** `TopologySyncWorker` runs all matching `TopologyExtractor` plugins in `TopologyExtractorRegistry`:
+  - `PythonTopologyExtractor` (`extractor_id="python"`), `TypeScriptTopologyExtractor` (`extractor_id="typescript"`), and `TreeSitterTopologyExtractor` (`extractor_id="treesitter_polyglot"`, covering `rust`, `c`, `cpp`, `bash`, and `perl` `Component`, `Module`, `Interface`, `Test`, `DEPENDS_ON`, and `TESTED_BY` subgraphs, including inline Rust `#[cfg(test)]`/`#[test]` modules and paired C/C++ headers).
+  - Manifest dependency nodes (`Repository -DEPENDS_ON-> Dependency`) are extracted automatically from `pyproject.toml`, `package.json`, `Cargo.toml`, `CMakeLists.txt` (`find_package`), `vcpkg.json`, and `cpanfile`.
+- **Greenfield Repositories:** `RepositoryRef.bootstrap_if_empty` defaults to `True`, allowing `LocalBranchWorkspace` to initialize an empty directory (or unborn Git repo) on `base_branch` with an anchor commit before isolating edits on `agent/task-<task_id>`. Directories containing nested `.git` child repositories (umbrella workspaces) are strictly rejected (`.control-plane-build`, `CMakeFiles`, and `target` build directories are excluded from workspace file listings).
 
 ---
 

@@ -1,6 +1,6 @@
-# Architectural Decision Records (`ADR-001`–`ADR-020`)
+# Architectural Decision Records (`ADR-001`–`ADR-021`)
 
-All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`) plus V1.1 `ADR-019` and `ADR-020`.
+All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`) plus V1.1–V1.3 `ADR-019`, `ADR-020`, and `ADR-021`.
 
 ## ADR-001 (D01): Google ADK as Control-Plane Framework
 - **Context:** The Control Plane needs deterministic multi-agent orchestration, typed tool interfaces, and session/runner abstractions.
@@ -60,9 +60,12 @@ All records consolidate the `v1.2 Reconciled` specification (`D01`–`D36`) plus
 ## ADR-018 (D36): `ExecutionWorkspace` Port & V1 `LocalBranchWorkspace`
 - **Decision:** All filesystem, git, shell, and test providers execute exclusively through `ExecutionWorkspace`. V1 `LocalBranchWorkspace` isolates work onto `agent/task-<task_id>`, blocks mutations on `main`/`master`, enforces a strict `workspace_root` path jail, and serializes writes.
 
-## ADR-019: Polyglot `ToolchainAdapter` & `TopologyExtractor` Ports + Greenfield Bootstrap (V1.1)
-- **Context:** Supporting multi-language repositories (e.g., TypeScript/Tizen Web alongside Python) and empty greenfield directories should not leak language assumptions into `Supervisor`, `ShellBuildTestToolProvider`, or `TopologySyncWorker`.
-- **Decision:** Introduce `ToolchainAdapter` / `ToolchainRegistry` (`src/control_plane/tools/toolchains/`) and `TopologyExtractor` / `TopologyExtractorRegistry` (`src/control_plane/memory/extractors/`), shipping Python and TypeScript/Tizen Web adapters in V1.1 while deferring `Rust`, `C`, `C++`, `Bash`, and `Perl` (+ universal `TreeSitterTopologyExtractor`). Add `bootstrap_if_empty` and `toolchain` options on `RepositoryRef` and `LocalBranchWorkspace` with umbrella-repo protection.
+## ADR-019: Polyglot `ToolchainAdapter` & `TopologyExtractor` Ports + Greenfield Bootstrap (V1.1, Extended in V1.3)
+- **Context:** Supporting multi-language repositories (Python, TypeScript/Tizen Web, compiled systems languages `Rust`/`C`/`C++`, and operational scripting languages `Bash`/`Perl`) and empty greenfield directories should not leak language assumptions into `Supervisor`, `ShellBuildTestToolProvider`, or `TopologySyncWorker`, nor pollute the Control Plane host with language compilers.
+- **Decision (V1.1 Foundation):** Introduce `ToolchainAdapter` / `ToolchainRegistry` (`src/control_plane/tools/toolchains/`) and `TopologyExtractor` / `TopologyExtractorRegistry` (`src/control_plane/memory/extractors/`), shipping Python and TypeScript/Tizen Web adapters first, plus `bootstrap_if_empty` and `toolchain` options on `RepositoryRef` and `LocalBranchWorkspace` with umbrella-repo protection.
+- **Decision (V1.3 Universal Polyglot Expansion):**
+  - **Static Polyglot AST & Manifest Indexing:** Ship `TreeSitterTopologyExtractor` (`extractor_id="treesitter_polyglot"`) covering `rust`, `c`, `cpp`, `bash`, and `perl` (`Component`, `Module`, `Interface`, `Test`, intra-repo `DEPENDS_ON` / `TESTED_BY`, Rust inline `#[cfg(test)]`/`#[test]` targets, and paired C/C++ header/implementation propagation), and extend `TopologySyncWorker` dependency extraction to `Cargo.toml`, `CMakeLists.txt`, `vcpkg.json`, and `cpanfile`.
+  - **Zero-Host-Pollution `shell=False` Systems Toolchains:** Ship `RustToolchainAdapter` (`rust:1-slim-bookworm` with `CARGO_HOME=/tmp/cargo` and offline zero-dependency `cargo fetch` skip), `CToolchainAdapter` and `CppToolchainAdapter` (`gcc:14-bookworm`, supporting `CMakeLists.txt`, `Makefile`, and zero-config direct `gcc`/`g++` builds into `.control-plane-build/`), `BashToolchainAdapter` (`debian:bookworm-slim`), and `PerlToolchainAdapter` (`perl:5.40-slim`). All adapters execute strictly via `workspace.run_argv` (`shell=False`), validate `workspace.resolve_path(target)` against path-jail escapes, and wrap commands in non-root `docker run --rm --init` containers via `docker_runner.py` when `CONTROL_PLANE_DOCKER_TOOLCHAIN=true`.
 
 ## ADR-020: Universal MCP Bridge, Declarative Deploy Contract & Living Neo4j Skill/Procedure Lifecycle (V1.1)
 - **Context:** Supporting heterogeneous deployment targets (Samsung Tizen TV, Proxmox Docker LXC, Kubernetes, Raspberry Pi) by writing bespoke Python `ToolProvider` classes per target breaks runtime/domain decoupling and invites secret/IP leakage.
