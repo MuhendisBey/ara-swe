@@ -64,7 +64,7 @@ class ShellBuildTestToolProvider:
                 name="install_dependencies",
                 canonical_name="install_dependencies",
                 capability=Capability.BUILD,
-                description="Install workspace dependencies using the detected project toolchain (Python/TypeScript).",
+                description="Install workspace dependencies using the detected project toolchain (Python, TypeScript, Rust, C, C++, Bash, Perl).",
                 requires_idempotency_key=True,
                 mutating=True,
             ),
@@ -175,45 +175,54 @@ class ShellBuildTestToolProvider:
                 self._workspace,
                 explicit_toolchain=self._explicit_toolchain,
             )
-            if tool_name == "install_dependencies":
-                outcome = adapter.install_dependencies(self._workspace)
-            elif tool_name == "run_build":
-                outcome = adapter.build(self._workspace)
-            elif tool_name == "run_unit_tests":
-                target = str(typed_input.get("target", "tests"))
-                outcome = adapter.unit_test(self._workspace, target=target)
-            else:
-                outcome = adapter.static_analysis(self._workspace)
-                gate_report = evaluate_workspace_quality_gates(self._workspace)
-                if gate_report is not None:
-                    merged_passed = outcome.passed and gate_report.passed
-                    merged_exit = (
-                        outcome.exit_code
-                        if outcome.exit_code != 0
-                        else (0 if gate_report.passed else 1)
-                    )
-                    merged_summary = (
-                        outcome.summary
-                        if gate_report.passed
-                        else f"{outcome.summary}; {gate_report.summary}"
-                    )
-                    merged_raw = (
-                        f"{outcome.raw_output.rstrip()}\n\n"
-                        f"--- Declarative Quality Gates ({gate_report.loaded_from}) ---\n"
-                        f"{gate_report.raw_output}"
-                    )
-                    merged_structured = dict(outcome.structured)
-                    merged_structured["passed"] = merged_passed
-                    merged_structured["quality_gates"] = gate_report.model_dump(mode="json")
-                    outcome = ToolchainExecutionOutcome(
-                        passed=merged_passed,
-                        exit_code=merged_exit,
-                        duration_ms=outcome.duration_ms,
-                        summary=merged_summary,
-                        raw_output=merged_raw,
-                        artifact_name=outcome.artifact_name,
-                        structured=merged_structured,
-                    )
+            try:
+                if tool_name == "install_dependencies":
+                    outcome = adapter.install_dependencies(self._workspace)
+                elif tool_name == "run_build":
+                    outcome = adapter.build(self._workspace)
+                elif tool_name == "run_unit_tests":
+                    target = str(typed_input.get("target", "tests"))
+                    outcome = adapter.unit_test(self._workspace, target=target)
+                else:
+                    outcome = adapter.static_analysis(self._workspace)
+                    gate_report = evaluate_workspace_quality_gates(self._workspace)
+                    if gate_report is not None:
+                        merged_passed = outcome.passed and gate_report.passed
+                        merged_exit = (
+                            outcome.exit_code
+                            if outcome.exit_code != 0
+                            else (0 if gate_report.passed else 1)
+                        )
+                        merged_summary = (
+                            outcome.summary
+                            if gate_report.passed
+                            else f"{outcome.summary}; {gate_report.summary}"
+                        )
+                        merged_raw = (
+                            f"{outcome.raw_output.rstrip()}\n\n"
+                            f"--- Declarative Quality Gates ({gate_report.loaded_from}) ---\n"
+                            f"{gate_report.raw_output}"
+                        )
+                        merged_structured = dict(outcome.structured)
+                        merged_structured["passed"] = merged_passed
+                        merged_structured["quality_gates"] = gate_report.model_dump(mode="json")
+                        outcome = ToolchainExecutionOutcome(
+                            passed=merged_passed,
+                            exit_code=merged_exit,
+                            duration_ms=outcome.duration_ms,
+                            summary=merged_summary,
+                            raw_output=merged_raw,
+                            artifact_name=outcome.artifact_name,
+                            structured=merged_structured,
+                        )
+            except subprocess.TimeoutExpired as exc:
+                return ToolResult(
+                    tool=tool_name,
+                    status="error",
+                    exit_code=124,
+                    retryable=True,
+                    summary=f"{tool_name} timed out after {exc.timeout}s",
+                )
             return self._outcome_to_tool_result(
                 tool_name=tool_name,
                 outcome=outcome,

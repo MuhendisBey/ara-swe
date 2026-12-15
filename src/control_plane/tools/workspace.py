@@ -103,7 +103,15 @@ class LocalBranchWorkspace:
                 details={"workspace_root": str(self._root)},
             )
         if self._root.exists():
-            ignored = {".venv", "venv", "node_modules", "__pycache__"}
+            ignored = {
+                ".venv",
+                "venv",
+                "node_modules",
+                "__pycache__",
+                "target",
+                "CMakeFiles",
+                ".control-plane-build",
+            }
             for current, dirnames, _filenames in os.walk(self._root):
                 current_path = Path(current)
                 rel = current_path.relative_to(self._root)
@@ -272,6 +280,9 @@ class LocalBranchWorkspace:
             ".mypy_cache",
             "dist",
             "build",
+            "target",
+            "CMakeFiles",
+            ".control-plane-build",
             "coverage",
             ".tizen",
         }

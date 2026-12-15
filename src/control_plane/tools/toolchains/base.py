@@ -47,7 +47,25 @@ _TOOLCHAIN_ALIASES: dict[str, str] = {
     "ts": "typescript",
     "node": "typescript",
     "py": "python",
+    "rs": "rust",
+    "cargo": "rust",
+    "c++": "cpp",
+    "cxx": "cpp",
+    "cmake": "cpp",
+    "sh": "bash",
+    "shell": "bash",
+    "pl": "perl",
 }
+
+_DETECTION_PRECEDENCE: tuple[str, ...] = (
+    "typescript",
+    "python",
+    "rust",
+    "cpp",
+    "c",
+    "perl",
+    "bash",
+)
 
 
 class ToolchainRegistry:
@@ -92,18 +110,63 @@ class ToolchainRegistry:
         has_ts_manifest = (ws_root / "tsconfig.json").is_file() or (
             ws_root / "config.xml"
         ).is_file()
+        has_package_json = (ws_root / "package.json").is_file()
+        has_rust_manifest = (ws_root / "Cargo.toml").is_file()
+        has_cmake_manifest = (ws_root / "CMakeLists.txt").is_file()
+        has_perl_manifest = any(
+            (ws_root / name).is_file()
+            for name in ("cpanfile", "Makefile.PL", "Build.PL")
+        )
 
+        # 1. Root manifest precedence (prevents helper scripts like scripts/*.sh from hijacking repo detection)
         if has_python_manifest and not has_ts_manifest and "python" in self._adapters:
             return self._adapters["python"]
 
-        ts_adapter = self._adapters.get("typescript")
-        if ts_adapter is not None and ts_adapter.detect(workspace):
-            return ts_adapter
+        if has_ts_manifest and "typescript" in self._adapters:
+            return self._adapters["typescript"]
 
+        if (
+            has_package_json
+            and not (has_rust_manifest or has_cmake_manifest or has_perl_manifest)
+            and "typescript" in self._adapters
+        ):
+            return self._adapters["typescript"]
+
+        if has_rust_manifest and "rust" in self._adapters:
+            return self._adapters["rust"]
+
+        if has_cmake_manifest:
+            files = workspace.list_files(".")
+            has_cpp_files = any(
+                f.endswith((".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"))
+                for f in files
+            )
+            has_c_files = any(f.endswith(".c") for f in files)
+            if has_c_files and not has_cpp_files and "c" in self._adapters:
+                return self._adapters["c"]
+            if "cpp" in self._adapters:
+                return self._adapters["cpp"]
+            if "c" in self._adapters:
+                return self._adapters["c"]
+
+        if has_perl_manifest and "perl" in self._adapters:
+            return self._adapters["perl"]
+
+        # 2. Extension / adapter detect() precedence
+        checked: set[str] = set()
+        for tc_id in _DETECTION_PRECEDENCE:
+            adapter = self._adapters.get(tc_id)
+            if adapter is not None:
+                checked.add(tc_id)
+                if adapter.detect(workspace):
+                    return adapter
+
+        for tc_id, adapter in self._adapters.items():
+            if tc_id not in checked and adapter.detect(workspace):
+                return adapter
+
+        # 3. Empty/greenfield fallback
         py_adapter = self._adapters.get("python")
-        if py_adapter is not None and py_adapter.detect(workspace):
-            return py_adapter
-
         if py_adapter is not None:
             return py_adapter
         if self._adapters:

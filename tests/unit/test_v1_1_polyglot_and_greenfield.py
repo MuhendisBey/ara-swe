@@ -114,7 +114,7 @@ def test_toolchain_registry_detection_and_explicit_override(tmp_path: Path) -> N
     assert registry.resolve(ws_py).toolchain_id == "python"
 
     with pytest.raises(ControlPlaneError):
-        registry.resolve(ws_py, explicit_toolchain="rust")
+        registry.resolve(ws_py, explicit_toolchain="cobol")
 
 
 def test_typescript_toolchain_adapter_real_node_execution_and_path_jail(tmp_path: Path) -> None:
@@ -315,7 +315,15 @@ def test_typescript_topology_extractor_aliases_tests_and_tizen_manifest(tmp_path
 
 def test_toolchain_registry_has_python_and_typescript() -> None:
     reg: ToolchainRegistry = build_default_toolchain_registry()
-    assert reg.available_toolchains() == ["python", "typescript"]
+    assert reg.available_toolchains() == [
+        "bash",
+        "c",
+        "cpp",
+        "perl",
+        "python",
+        "rust",
+        "typescript",
+    ]
     assert Capability.BUILD in {Capability.BUILD}
 
 
