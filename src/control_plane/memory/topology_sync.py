@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -98,7 +99,7 @@ class TopologySyncWorker:
             }
         ]
 
-        # 1. Manifest dependencies (pyproject.toml, package.json)
+        # 1. Manifest dependencies (pyproject.toml, package.json, Cargo.toml, CMakeLists.txt, vcpkg.json, cpanfile)
         for dep_name in self._extract_dependencies(root):
             dep_urn = build_urn(
                 org=org,
@@ -196,11 +197,15 @@ class TopologySyncWorker:
         deps: list[str] = []
         pyproject = root / "pyproject.toml"
         if pyproject.is_file():
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            try:
+                data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError:
+                data = {}
             for raw in data.get("project", {}).get("dependencies", []):
                 pkg = raw.split(">=")[0].split("==")[0].split("<")[0].split("[")[0].strip()
                 if pkg:
                     deps.append(pkg)
+
         package_json = root / "package.json"
         if package_json.is_file():
             try:
@@ -210,6 +215,74 @@ class TopologySyncWorker:
             if isinstance(data, dict):
                 deps.extend(list((data.get("dependencies") or {}).keys()))
                 deps.extend(list((data.get("devDependencies") or {}).keys()))
+
+        cargo_toml = root / "Cargo.toml"
+        if cargo_toml.is_file():
+            try:
+                cargo_data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError:
+                cargo_data = {}
+            if isinstance(cargo_data, dict):
+                for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    sec_tbl = cargo_data.get(section)
+                    if isinstance(sec_tbl, dict):
+                        deps.extend(str(k).strip() for k in sec_tbl if str(k).strip())
+                ws_deps = (cargo_data.get("workspace") or {}).get("dependencies")
+                if isinstance(ws_deps, dict):
+                    deps.extend(str(k).strip() for k in ws_deps if str(k).strip())
+                targets_tbl = cargo_data.get("target")
+                if isinstance(targets_tbl, dict):
+                    for target_cfg in targets_tbl.values():
+                        if isinstance(target_cfg, dict):
+                            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                                sec_tbl = target_cfg.get(section)
+                                if isinstance(sec_tbl, dict):
+                                    deps.extend(str(k).strip() for k in sec_tbl if str(k).strip())
+
+        cmake_lists = root / "CMakeLists.txt"
+        if cmake_lists.is_file():
+            cmake_raw = cmake_lists.read_text(encoding="utf-8", errors="ignore")
+            cmake_nc = "\n".join(
+                line.split("#", 1)[0] for line in cmake_raw.splitlines()
+            )
+            for match in re.finditer(
+                r"\bfind_package\s*\(\s*([A-Za-z0-9_+-]+)",
+                cmake_nc,
+                flags=re.IGNORECASE,
+            ):
+                pkg = match.group(1).strip()
+                if pkg:
+                    deps.append(pkg)
+
+        vcpkg_json = root / "vcpkg.json"
+        if vcpkg_json.is_file():
+            try:
+                vcpkg_data = json.loads(vcpkg_json.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                vcpkg_data = {}
+            if isinstance(vcpkg_data, dict):
+                for entry in vcpkg_data.get("dependencies") or []:
+                    if isinstance(entry, str) and entry.strip():
+                        deps.append(entry.strip())
+                    elif isinstance(entry, dict):
+                        name = str(entry.get("name", "")).strip()
+                        if name:
+                            deps.append(name)
+
+        cpanfile = root / "cpanfile"
+        if cpanfile.is_file():
+            cpan_raw = cpanfile.read_text(encoding="utf-8", errors="ignore")
+            cpan_nc = "\n".join(
+                line.split("#", 1)[0] for line in cpan_raw.splitlines()
+            )
+            for match in re.finditer(
+                r"""\b(?:requires|test_requires|build_requires)\s+['"]([A-Za-z0-9_:]+)['"]""",
+                cpan_nc,
+            ):
+                pkg = match.group(1).strip()
+                if pkg and pkg != "perl":
+                    deps.append(pkg)
+
         return sorted(set(deps))
 
     @staticmethod

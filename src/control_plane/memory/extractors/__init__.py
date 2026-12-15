@@ -6,6 +6,7 @@ from control_plane.memory.extractors.base import (
     TopologyExtractorRegistry,
 )
 from control_plane.memory.extractors.python_extractor import PythonTopologyExtractor
+from control_plane.memory.extractors.treesitter_extractor import TreeSitterTopologyExtractor
 from control_plane.memory.extractors.typescript_extractor import TypeScriptTopologyExtractor
 
 
@@ -14,6 +15,7 @@ def build_default_extractor_registry() -> TopologyExtractorRegistry:
         [
             PythonTopologyExtractor(),
             TypeScriptTopologyExtractor(),
+            TreeSitterTopologyExtractor(),
         ]
     )
 
@@ -23,6 +25,7 @@ __all__ = [
     "PythonTopologyExtractor",
     "TopologyExtractor",
     "TopologyExtractorRegistry",
+    "TreeSitterTopologyExtractor",
     "TypeScriptTopologyExtractor",
     "build_default_extractor_registry",
 ]
