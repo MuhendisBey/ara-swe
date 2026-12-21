@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
 import re
@@ -339,6 +340,49 @@ def _derive_symbol_name(symbol: str, sym_info: ScipSymbolInfo | None) -> str:
     return match.group(1) if match else (leaf or symbol)
 
 
+def _extract_parent_descriptor_token(symbol: str) -> str | None:
+    """Extract the penultimate SCIP descriptor token (owner/type) when disambiguating collisions."""
+    parts = symbol.split()
+    if not parts:
+        return None
+    descriptor = parts[-1].strip("`")
+    tokens = [t for t in re.split(r"[#/]", descriptor) if t]
+    if len(tokens) < 2:
+        return None
+    parent = re.sub(r"\(\)\.?$", "", tokens[-2]).rstrip(".")
+    return parent or None
+
+
+def _resolve_qualified_symbol_name(
+    symbol: str,
+    *,
+    base_name: str,
+    enclosing_symbol: str,
+    name_counts: dict[str, int],
+    doc_symbol_info: dict[tuple[str, str], ScipSymbolInfo],
+    rel_posix: str,
+    claimed_names: set[str],
+) -> str:
+    """Keep top-level unique symbols unchanged for AST merge compatibility; qualify scoped/colliding symbols."""
+    if not enclosing_symbol and name_counts.get(base_name, 0) <= 1:
+        candidate = base_name
+    else:
+        if enclosing_symbol:
+            owner = _derive_symbol_name(
+                enclosing_symbol,
+                doc_symbol_info.get((rel_posix, enclosing_symbol)),
+            )
+        else:
+            owner = _extract_parent_descriptor_token(symbol) or ""
+        candidate = f"{owner}.{base_name}" if owner else base_name
+
+    if candidate in claimed_names:
+        digest = hashlib.sha256(symbol.encode("utf-8")).hexdigest()[:8]
+        candidate = f"{candidate}_{digest}"
+    claimed_names.add(candidate)
+    return candidate
+
+
 def _scip_edge_props(relation_kind: str) -> dict[str, str]:
     return {
         "extractor": "scip",
@@ -533,6 +577,51 @@ class ScipTopologyExtractor:
                     doc_symbol_info[(rel_posix, sym_info.symbol)] = sym_info
 
             def_ranges: list[tuple[tuple[int, int, int, int], str]] = []
+            # Pre-scan distinct repo-local global SCIP symbols in this document for collision disambiguation
+            doc_base_names: dict[str, str] = {}
+            doc_enclosing: dict[str, str] = {}
+            name_counts: dict[str, int] = {}
+            claimed_names: set[str] = set()
+            if not is_test:
+                for occ in doc.occurrences:
+                    sym = occ.symbol
+                    if (
+                        not sym
+                        or not (occ.symbol_roles & SCIP_ROLE_DEFINITION)
+                        or _is_local_symbol(sym)
+                        or sym in global_symbols
+                    ):
+                        continue
+                    sym_info = doc_symbol_info.get((rel_posix, sym))
+                    if sym not in doc_base_names:
+                        base_name = _derive_symbol_name(sym, sym_info)
+                        doc_base_names[sym] = base_name
+                        name_counts[base_name] = name_counts.get(base_name, 0) + 1
+                    if sym not in doc_enclosing:
+                        encl_candidate = (
+                            sym_info.enclosing_symbol.strip()
+                            if sym_info is not None and sym_info.enclosing_symbol.strip()
+                            else occ.enclosing_symbol.strip()
+                        )
+                        if encl_candidate:
+                            doc_enclosing[sym] = encl_candidate
+                for sym_info in doc.symbols:
+                    sym = sym_info.symbol
+                    if (
+                        not sym
+                        or _is_local_symbol(sym)
+                        or sym in global_symbols
+                        or sym in external_symbol_set
+                    ):
+                        continue
+                    if sym not in doc_base_names:
+                        base_name = _derive_symbol_name(sym, sym_info)
+                        doc_base_names[sym] = base_name
+                        name_counts[base_name] = name_counts.get(base_name, 0) + 1
+                    if sym not in doc_enclosing and sym_info.enclosing_symbol.strip():
+                        doc_enclosing[sym] = sym_info.enclosing_symbol.strip()
+
+            mod_name = _module_name_from_path(rel_posix)
             for occ in doc.occurrences:
                 if not occ.symbol or not (occ.symbol_roles & SCIP_ROLE_DEFINITION):
                     continue
@@ -543,28 +632,43 @@ class ScipTopologyExtractor:
                         def_ranges.append((encl, occ.symbol))
                     continue
 
+                if occ.symbol in global_symbols:
+                    encl = _normalize_range(occ.enclosing_range)
+                    if encl is not None:
+                        def_ranges.append((encl, occ.symbol))
+                    continue
+
                 sym_info = doc_symbol_info.get((rel_posix, occ.symbol))
                 if sym_info is None:
                     warnings.append(
                         f"Missing SymbolInformation for definition {occ.symbol!r} in {rel_posix}"
                     )
-                sym_name = _derive_symbol_name(occ.symbol, sym_info)
+                sym_name = doc_base_names.get(occ.symbol) or _derive_symbol_name(occ.symbol, sym_info)
                 sym_is_test = is_test or bool(occ.symbol_roles & SCIP_ROLE_TEST)
                 if is_test:
                     sym_urn = mod_urn
                 else:
+                    qualified_name = _resolve_qualified_symbol_name(
+                        occ.symbol,
+                        base_name=sym_name,
+                        enclosing_symbol=doc_enclosing.get(occ.symbol, ""),
+                        name_counts=name_counts,
+                        doc_symbol_info=doc_symbol_info,
+                        rel_posix=rel_posix,
+                        claimed_names=claimed_names,
+                    )
                     sym_urn = build_urn(
                         org=org,
                         domain=domain,
                         team=team,
                         entity_type="interface",
-                        natural_key=f"interface:{repo_name}:{rel_posix}:{sym_name}",
+                        natural_key=f"interface:{repo_name}:{rel_posix}:{qualified_name}",
                     )
                     nodes[sym_urn] = {
                         "id": sym_urn,
                         "label": NodeLabel.INTERFACE.value,
                         "name": sym_name,
-                        "symbol_name": f"{_module_name_from_path(rel_posix)}.{sym_name}",
+                        "symbol_name": f"{mod_name}.{qualified_name}",
                         "file_path": rel_posix,
                         "repository": repo_name,
                     }
@@ -587,22 +691,31 @@ class ScipTopologyExtractor:
                 sym = sym_info.symbol
                 if not sym or _is_local_symbol(sym) or sym in global_symbols or sym in external_symbol_set:
                     continue
-                sym_name = _derive_symbol_name(sym, sym_info)
+                sym_name = doc_base_names.get(sym) or _derive_symbol_name(sym, sym_info)
                 if is_test:
                     sym_urn = mod_urn
                 else:
+                    qualified_name = _resolve_qualified_symbol_name(
+                        sym,
+                        base_name=sym_name,
+                        enclosing_symbol=doc_enclosing.get(sym, ""),
+                        name_counts=name_counts,
+                        doc_symbol_info=doc_symbol_info,
+                        rel_posix=rel_posix,
+                        claimed_names=claimed_names,
+                    )
                     sym_urn = build_urn(
                         org=org,
                         domain=domain,
                         team=team,
                         entity_type="interface",
-                        natural_key=f"interface:{repo_name}:{rel_posix}:{sym_name}",
+                        natural_key=f"interface:{repo_name}:{rel_posix}:{qualified_name}",
                     )
                     nodes[sym_urn] = {
                         "id": sym_urn,
                         "label": NodeLabel.INTERFACE.value,
                         "name": sym_name,
-                        "symbol_name": f"{_module_name_from_path(rel_posix)}.{sym_name}",
+                        "symbol_name": f"{mod_name}.{qualified_name}",
                         "file_path": rel_posix,
                         "repository": repo_name,
                     }

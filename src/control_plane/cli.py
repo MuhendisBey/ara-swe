@@ -1,4 +1,4 @@
-"""Unified Control Plane CLI entrypoint (`control-plane run` and `control-plane deploy`) (ADR-021)."""
+"""Unified Control Plane CLI entrypoint (`control-plane run | deploy | skill import | topology sync`) (ADR-021)."""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ def _add_common_repo_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--team", default="core-platform", help="Repository team namespace.")
     parser.add_argument("--repo-name", default=None, help="Override repository name (defaults to dir name).")
     parser.add_argument("--base-branch", default="main", help="Protected base branch name (default: main).")
-    parser.add_argument("--toolchain", default=None, help="Optional explicit toolchain override (python|typescript|tizen).")
+    parser.add_argument("--toolchain", default=None, help="Optional explicit toolchain override (python|typescript|tizen|rust|c|cpp|bash|perl).")
     parser.add_argument("--bindings-file", type=Path, default=None, help="Local bindings YAML path (defaults to ~/.control-plane/bindings/<repo>.yaml).")
     parser.add_argument(
         "--set",

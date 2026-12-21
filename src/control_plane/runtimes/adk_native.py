@@ -257,7 +257,7 @@ def _build_role_instruction(
         return (
             base
             + "Prefer graph_explore / graph_impact once before broad list_files or repeated full-file code_read calls; use ranged code_read only for lines you plan to inspect in detail or edit. "
-            + "You have read-only workspace inspection tools (list_files, code_read, code_search; when calling code_read, omit line bounds or request wide 150-300 line blocks per call). Inspect existing_files if present. "
+            + "You have read-only workspace inspection tools (graph_explore, graph_impact, list_files, code_read, code_search; when calling code_read, omit line bounds or request wide 150-300 line blocks per call). Inspect existing_files if present. "
             + "1. Extract invariant architectural, security, compatibility, and coding-standard constraints into `extracted_rules`. "
             + "2. If the repository is greenfield or requests a multi-component system, decompose into 3 to 6 topologically ordered vertical slices (each <= 5 estimated_files, independently buildable & testable, zero overlapping estimated_files between parallel slices; include `.control-plane/quality_gates.yaml` in slice-1 when strict static/compatibility rules apply and `deploy/targets.yaml` when deployment targets are requested). "
             + "If the repository already exists and the prompt is a scoped follow-up feature/fix/packaging change, produce a single 1-slice plan. "

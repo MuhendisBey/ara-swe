@@ -176,7 +176,7 @@ class StdioMcpTransport:
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "sw-engineering-control-plane", "version": "1.1.0"},
+                    "clientInfo": {"name": "ara-swe", "version": "1.1.0"},
                 },
             },
             {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -243,7 +243,7 @@ class HttpMcpTransport:
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "sw-engineering-control-plane", "version": "1.1.0"},
+                    "clientInfo": {"name": "ara-swe", "version": "1.1.0"},
                 },
             )
             return True

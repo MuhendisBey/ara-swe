@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+
 from control_plane.cli import build_parser
 from control_plane.domain.errors import ControlPlaneError
 from control_plane.domain.ontology import RelationshipType
@@ -386,3 +387,143 @@ def test_cli_topology_sync_parses_scip_index_flag() -> None:
     assert args.topology_command == "sync"
     assert args.org == "my-org"
     assert args.scip_index == Path("/tmp/index.scip.json")
+
+
+def test_scip_extractor_disambiguates_colliding_same_file_methods_without_breaking_top_level(
+    tmp_path: Path,
+) -> None:
+    payload: dict[str, Any] = {
+        "metadata": {
+            "version": 0,
+            "toolInfo": {"name": "scip-python", "version": "0.6.0"},
+            "projectRoot": "file:///repo",
+            "textDocumentEncoding": 1,
+        },
+        "documents": [
+            {
+                "relativePath": "src/pkg/widgets.py",
+                "language": "python",
+                "symbols": [
+                    {
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Foo#",
+                        "displayName": "Foo",
+                    },
+                    {
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Foo#reset().",
+                        "displayName": "reset",
+                        "enclosingSymbol": "scip-python python demo 1.0 pkg/widgets/Foo#",
+                    },
+                    {
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Bar#",
+                        "displayName": "Bar",
+                    },
+                    {
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Bar#reset().",
+                        "displayName": "reset",
+                        # Intentionally omit enclosingSymbol to verify descriptor-parent fallback
+                    },
+                    {
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/helper().",
+                        "displayName": "helper",
+                    },
+                    {
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/caller().",
+                        "displayName": "caller",
+                    },
+                ],
+                "occurrences": [
+                    {
+                        "range": [0, 6, 0, 9],
+                        "enclosingRange": [0, 0, 4, 10],
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Foo#",
+                        "symbolRoles": SCIP_ROLE_DEFINITION,
+                    },
+                    {
+                        "range": [1, 8, 1, 13],
+                        "enclosingRange": [1, 4, 3, 12],
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Foo#reset().",
+                        "symbolRoles": SCIP_ROLE_DEFINITION,
+                    },
+                    {
+                        "range": [6, 6, 6, 9],
+                        "enclosingRange": [6, 0, 10, 10],
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Bar#",
+                        "symbolRoles": SCIP_ROLE_DEFINITION,
+                    },
+                    {
+                        "range": [7, 8, 7, 13],
+                        "enclosingRange": [7, 4, 9, 12],
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Bar#reset().",
+                        "symbolRoles": SCIP_ROLE_DEFINITION,
+                    },
+                    {
+                        "range": [12, 4, 12, 10],
+                        "enclosingRange": [12, 0, 13, 12],
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/helper().",
+                        "symbolRoles": SCIP_ROLE_DEFINITION,
+                    },
+                    {
+                        "range": [15, 4, 15, 10],
+                        "enclosingRange": [15, 0, 18, 20],
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/caller().",
+                        "symbolRoles": SCIP_ROLE_DEFINITION,
+                    },
+                    {
+                        "range": [16, 8, 16, 13],
+                        "enclosingRange": [16, 8, 16, 13],
+                        "symbol": "scip-python python demo 1.0 pkg/widgets/Bar#reset().",
+                        "symbolRoles": 0,
+                    },
+                ],
+            }
+        ],
+    }
+    index_path = tmp_path / "widgets.scip.json"
+    index_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    repo_urn = build_urn(org="o", domain="d", team="t", entity_type="repository", natural_key="repo:demo")
+    extracted, _diag = ScipTopologyExtractor(index_path).extract_with_diagnostics(
+        tmp_path,
+        repo_urn=repo_urn,
+        repo_name="demo",
+        org="o",
+        domain="d",
+        team="t",
+    )
+
+    def urn(etype: str, nkey: str) -> str:
+        return build_urn(org="o", domain="d", team="t", entity_type=etype, natural_key=nkey)
+
+    mod_urn = urn("module", "module:demo:src/pkg/widgets.py")
+    foo_reset = urn("interface", "interface:demo:src/pkg/widgets.py:Foo.reset")
+    bar_reset = urn("interface", "interface:demo:src/pkg/widgets.py:Bar.reset")
+    helper_urn = urn("interface", "interface:demo:src/pkg/widgets.py:helper")
+    caller_urn = urn("interface", "interface:demo:src/pkg/widgets.py:caller")
+
+    assert foo_reset != bar_reset
+    assert foo_reset in extracted.nodes
+    assert bar_reset in extracted.nodes
+    assert extracted.nodes[foo_reset]["symbol_name"] == "pkg.widgets.Foo.reset"
+    assert extracted.nodes[bar_reset]["symbol_name"] == "pkg.widgets.Bar.reset"
+    assert extracted.nodes[foo_reset]["name"] == "reset"
+    assert extracted.nodes[bar_reset]["name"] == "reset"
+
+    # Unique top-level symbol keeps baseline AST URN untouched
+    assert helper_urn in extracted.nodes
+    assert extracted.nodes[helper_urn]["symbol_name"] == "pkg.widgets.helper"
+
+    # Module EXPOSES both disambiguated methods
+    exposed = {
+        e["to_id"]
+        for e in extracted.edges
+        if e["from_id"] == mod_urn and e["rel"] == RelationshipType.EXPOSES.value
+    }
+    assert {foo_reset, bar_reset, helper_urn, caller_urn}.issubset(exposed)
+
+    # CALLS edge from caller() targets Bar.reset strictly (not Foo.reset)
+    call_targets = [
+        e["to_id"]
+        for e in extracted.edges
+        if e["from_id"] == caller_urn and e["rel"] == RelationshipType.CALLS.value
+    ]
+    assert call_targets == [bar_reset]
