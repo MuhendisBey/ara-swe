@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
 from control_plane.agents.supervisor import Supervisor
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.domain import (

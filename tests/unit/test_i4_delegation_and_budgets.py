@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from control_plane.domain import (
     ActiveInvocation,
     AgentProfileName,

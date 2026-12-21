@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from ulid import ULID
+
 from control_plane.domain import (
     AbstractContract,
     BindingSlotKind,
@@ -51,7 +53,6 @@ from control_plane.retrieval.retrieval_api import RetrievalAPI, RetrievalRequest
 from control_plane.tools.policy import Neo4jPolicyRule, ToolPolicyEngine
 from control_plane.tools.workspace import LocalBranchWorkspace
 from tests.scenarios.conftest import init_synthetic_repo
-from ulid import ULID
 
 
 def test_v1_outbox_atomicity_retry_and_dead_letter_reconciliation(

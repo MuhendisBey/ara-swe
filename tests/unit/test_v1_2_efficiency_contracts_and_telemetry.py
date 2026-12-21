@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import yaml
+from google.adk.models import LlmRequest
+from google.genai import types
+
 from control_plane.context.context_builder import ContextComposer
 from control_plane.domain import (
     AgentProfileName,
@@ -35,8 +38,6 @@ from control_plane.tools.providers.filesystem import FilesystemToolProvider
 from control_plane.tools.quality_gates import QualityGatesFile
 from control_plane.tools.registry import ToolRegistry
 from control_plane.tools.workspace import LocalBranchWorkspace
-from google.adk.models import LlmRequest
-from google.genai import types
 
 
 def test_compact_adk_llm_request_preserves_recent_4_and_ids() -> None:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ulid import ULID
+
 from control_plane.agents.supervisor import Supervisor
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.context.context_builder import ContextComposer
@@ -31,7 +33,6 @@ from control_plane.retrieval.retrieval_api import RetrievalAPI, RetrievalRequest
 from control_plane.runtimes.adapters import AntigravityRuntime
 from control_plane.runtimes.session_metadata import SessionRecord
 from tests.scenarios.conftest import init_synthetic_repo
-from ulid import ULID
 
 
 def _seed_paused_task(

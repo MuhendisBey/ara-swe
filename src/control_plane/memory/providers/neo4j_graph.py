@@ -8,6 +8,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from neo4j import Driver
+
 from control_plane.domain.errors import ControlPlaneError, MemoryGovernanceError
 from control_plane.domain.ontology import (
     ONTOLOGY_VERSION_V1,
@@ -36,7 +38,6 @@ from control_plane.memory.contracts import (
     ProviderHealth,
     RepositoryValidity,
 )
-from neo4j import Driver
 
 _ALLOWED_MEMORY_LABELS: dict[MemoryType, str] = {
     MemoryType.LESSON: NodeLabel.LESSON.value,

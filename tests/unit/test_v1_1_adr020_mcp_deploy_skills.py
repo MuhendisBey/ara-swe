@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from control_plane.config import CONFIG_DIR
 from control_plane.domain import (
     AbstractContract,

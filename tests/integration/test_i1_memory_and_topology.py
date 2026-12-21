@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from ulid import ULID
+
 from control_plane.domain import (
     AbstractContract,
     BindingSlotKind,
@@ -40,7 +42,6 @@ from control_plane.memory.providers.neo4j_graph import Neo4jMemoryProvider
 from control_plane.memory.topology_sync import TopologySyncWorker
 from control_plane.persistence.outbox import build_outbox_record
 from control_plane.persistence.postgres_state import PostgresStateStore
-from ulid import ULID
 
 
 def _init_synthetic_repo(repo_dir: Path) -> str:

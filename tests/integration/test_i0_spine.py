@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from ulid import ULID
+
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.domain import (
     ControlPlaneEvent,
@@ -16,7 +18,6 @@ from control_plane.domain import (
 )
 from control_plane.persistence.outbox import build_outbox_record
 from control_plane.persistence.postgres_state import PostgresStateStore
-from ulid import ULID
 
 
 def test_postgres_atomic_transition_single_writer_and_outbox(pg_store: PostgresStateStore) -> None:

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from ulid import ULID
+
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.cli import main as cli_main
 from control_plane.config import ControlPlaneSettings
@@ -31,7 +33,6 @@ from control_plane.tools.contracts import ToolExecutionContext
 from control_plane.tools.policy import ToolPolicyEngine
 from control_plane.tools.providers.artifact_reader import ArtifactReadToolProvider
 from control_plane.tools.registry import ToolRegistry
-from ulid import ULID
 
 _TEST_ORG = "v12-test-org"
 _TEST_DOMAIN = "v12-test-domain"

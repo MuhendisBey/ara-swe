@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from ulid import ULID
+
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.cli import main as cli_main
 from control_plane.config import ControlPlaneSettings
@@ -30,7 +32,6 @@ from control_plane.memory.providers.neo4j_graph import Neo4jMemoryProvider, buil
 from control_plane.orchestration.epic_orchestrator import EpicOrchestrator
 from control_plane.persistence.postgres_state import PostgresStateStore
 from control_plane.retrieval.retrieval_api import RetrievalAPI, RetrievalRequest
-from ulid import ULID
 
 _TEST_ORG = "adr021-test-org"
 _TEST_DOMAIN = "adr021-test-domain"

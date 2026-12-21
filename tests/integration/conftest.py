@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+
 from control_plane.artifacts.object_store import MinioArtifactStore
 from control_plane.config import ControlPlaneSettings
 from control_plane.memory.providers.schema import apply_neo4j_schema, create_neo4j_driver

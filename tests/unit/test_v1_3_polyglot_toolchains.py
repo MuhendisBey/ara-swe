@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
 from control_plane.domain import (
     AgentProfileName,
     ControlPlaneError,

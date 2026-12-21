@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
+
 from control_plane.config import (
     load_profile_config,
     load_runtime_policies,
@@ -30,7 +32,6 @@ from control_plane.domain import (
     validate_relationship_type,
     validate_urn,
 )
-from pydantic import ValidationError
 
 
 def test_urn_build_deterministic_and_validate() -> None:
