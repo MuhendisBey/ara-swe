@@ -20,6 +20,7 @@ Release **`v0.1.0`** (implementing Architecture Milestones `I0â€“I8` and `V1.1â€
 
 ## Table of Contents
 
+- [IDE & CLI Workflow Demo](#ide--cli-workflow-demo)
 - [Key Features](#key-features)
 - [Requirements & Local Backing Stack](#requirements--local-backing-stack)
 - [Architecture Overview](#architecture-overview)
@@ -33,6 +34,14 @@ Release **`v0.1.0`** (implementing Architecture Milestones `I0â€“I8` and `V1.1â€
 - [Citation](#citation)
 - [Contributing](#contributing)
 - [License](#license)
+
+---
+
+## IDE & CLI Workflow Demo
+
+![ARA-SWE IDE and CLI Workflow Demo](docs/images/demo.gif)
+
+*Schema-validated walkthrough of running the `ara-swe` CLI (`control-plane` alias) inside an integrated IDE terminal (such as Antigravity IDE or VS Code), using exact `WorkflowState` enum values and real JSON stdout schemas: `EpicPlan` / `EpicExecutionReport` (`--plan-only`), `TopologySyncSummary` (`topology sync --scip-index`) + `CodeGraphToolProvider` `graph_explore` (`ToolResult.structured`), and `SliceExecutionRecord` (`--plan-file --auto-merge`, `overall_verdict: "PASS"`, `review_decision: "APPROVE"`).*
 
 ---
 
