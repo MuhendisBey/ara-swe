@@ -1,15 +1,15 @@
-# Architecture Overview (`v1.2 Reconciled`)
+# Architecture Overview (`v1.3` — Polyglot & Graph Intelligence)
 
 ## 1. Executive Big Picture & Dual Mission
 
 The **Agent Runtime-Agnostic Software Engineering Control Plane** solves two structural problems at once:
 
-1. **Vendor- & Runtime-Agnostic Software Delivery (`ADR-001`–`ADR-009`, `ADR-018`):**
+1. **Vendor- & Runtime-Agnostic Software Delivery (`ADR-001`–`ADR-009`, `ADR-018`–`ADR-021`):**
    - Decouples canonical task state (`TaskState`), safety policies (`Hard Ceiling YAML > Neo4j`), git/path sandboxing (`LocalBranchWorkspace`), and portable execution checkpoints (`PortableCheckpoint`) from any single coding agent, IDE, or LLM vendor.
    - Enables deterministic routing across Google ADK Native (`adk_native`) and programmatic external runtimes (`antigravity`, `copilot`, `claude_code`, `codex`) with Warm, Cold, and Cross-Runtime resume and automatic mid-task failover.
-2. **Federated Engineering Knowledge Fabric Team-Node (`ADR-010`–`ADR-017`):**
+2. **Federated Engineering Knowledge Fabric Team-Node (`ADR-010`–`ADR-017`, `IMP-GRA-02`, `IMP-GRA-03`):**
    - Treats every software delivery task as a **knowledge-producing event** rather than disposable chat history.
-   - Automatically indexes repository topology (`TopologySyncWorker` via Git + Python AST) and converts QA-validated execution outcomes into **cryptographically evidenced (`SHA-256` `EvidenceRef`), ontology-typed (`Ontology V1` `1.0.0`), URN-addressed (`urn:kfabric:<org>:<domain>:<team>:<type>:<ulid>`)** knowledge nodes in Neo4j—ready for future federated team-to-hub sharing without rewriting V1 contracts.
+   - Automatically indexes polyglot repository topology (`TopologySyncWorker` via Git, manifests, Python AST, TypeScript/Tizen, `TreeSitterTopologyExtractor` for Rust/C/C++/Bash/Perl, and optional compiler-verified `ScipTopologyExtractor`) and converts QA-validated execution outcomes into **cryptographically evidenced (`SHA-256` `EvidenceRef`), ontology-typed (`Ontology V1` `1.0.0`), URN-addressed (`urn:kfabric:<org>:<domain>:<team>:<type>:<ulid>`)** knowledge nodes in Neo4j—ready for future federated team-to-hub sharing without rewriting V1 contracts.
 
 ---
 
@@ -38,10 +38,11 @@ flowchart TD
     ADK --> Tools["ToolRegistry + ToolPolicyEngine"]
     Ext --> Tools
     Tools --> WS["LocalBranchWorkspace"]
+    Tools -->|"graph_explore / graph_impact"| Ret
     Tools -->|"Offload >4KB + SHA-256"| MinIO["MinIO"]
     PG -->|"Async Idempotent Pull"| Worker["KnowledgeIngestionWorker"]
     Worker -->|"MERGE + ProcessedOutboxEvent"| Neo4j
-    Topo["TopologySyncWorker (Git + AST)"] -->|"MERGE Topology"| Neo4j
+    Topo["TopologySyncWorker (Polyglot AST/Tree-sitter + optional SCIP)"] -->|"MERGE Topology"| Neo4j
 ```
 
 ## 4. C4 Level 3 — Workflow State Machine & Consistency Boundary (`ADR-014`)
@@ -70,16 +71,16 @@ stateDiagram-v2
 ### Intra-Task vs. Cross-Task Boundary (`ADR-011`, `ADR-014`, `ADR-016`)
 - **Intra-Task Truth (Synchronous -> PostgreSQL + MinIO):** `Developer -> QA -> Reviewer -> Deployment -> ProductionVerifier` handoffs always read canonical `TaskState`, `ArtifactManifest`, `EventLog`, and `PortableCheckpoint` directly from PostgreSQL and MinIO. Role transitions never block waiting on the Neo4j outbox.
 - **Cross-Task Memory & Topology (Asynchronous -> Neo4j):** `Supervisor` commits operational state + `transactional_outbox` atomically in PostgreSQL (no dual-write). `KnowledgeIngestionWorker` drains the outbox idempotently into Neo4j using `ProcessedOutboxEvent`.
-- **In-Flight Graph Projection (`EphemeralOverlaySimulator`):** Before code is merged to `main`, `RetrievalAPI` projects `ScenarioDelta` (`changed_files`, `modified_symbols`) in memory over a bounded Neo4j subgraph (`max_depth <= 3`, `max_nodes <= 50`, `max_paths <= 100`) and tags impacted hits as `SIMULATED_IMPACT` without mutating Neo4j.
+- **In-Flight Graph Projection (`EphemeralOverlaySimulator`):** Before code is merged to `main`, `RetrievalAPI` (and agent-facing `CodeGraphToolProvider.graph_impact`) projects `ScenarioDelta` (`changed_files`, `modified_symbols`) in memory over a bounded Neo4j subgraph traversing `DEPENDS_ON`, `CALLS`, `TESTED_BY`, `APPLIES_TO`, `CONTAINS`, `EXPOSES`, `CAUSED`, `REQUIRES`, and `ENFORCED_BY` (`max_depth <= 3`, `max_nodes <= 50`, `max_paths <= 100`) and tags impacted hits as `SIMULATED_IMPACT` without mutating Neo4j.
 
 ---
 
 ## 5. End-to-End Lifecycle Data Flow
 
-1. **Ingest & Topology Sync (`RECEIVED`):** `TopologySyncWorker` scans the target Git repo (`git` + manifests + Python AST) and upserts `Repository`, `Commit`, `Component`, `Module`, `Interface`, `Dependency`, `Test`, and `Pipeline` nodes into Neo4j.
+1. **Ingest & Topology Sync (`RECEIVED`):** `TopologySyncWorker` scans the target Git repo (`git` + manifests + `PythonTopologyExtractor`, `TypeScriptTopologyExtractor`, `TreeSitterTopologyExtractor`, and optional `ScipTopologyExtractor` when `--scip-index` / `scip_index_path` is provided) and upserts `Repository`, `Commit`, `Component`, `Module`, `Interface`, `Dependency`, `Test`, and `Pipeline` nodes into Neo4j without pruning baseline modules absent from a partial SCIP index.
 2. **Retrieval & Context Composition (`PLANNED`):** `Supervisor` queries `RetrievalAPI` (hybrid Neo4j vector + full-text + topology resolution + optional `ScenarioDelta`), filters out unvalidated/unbound rules (`deny_unvalidated_lessons: true`, `binding_valid = true`), and builds a token-budgeted `ContextPack` via `ContextComposer`.
 3. **Deterministic Runtime Routing (`IMPLEMENTING`):** `RuntimeRouter` inspects healthy programmatic runtimes, merges native + injected tool capabilities minus YAML/Neo4j denied capabilities (`EffectiveCapabilities`), matches mandatory profile requirements against `ordered_candidates`, and falls back to `adk_native` when external runtimes are unavailable or fail mid-task.
-4. **Sandboxed Implementation & Large-Output Offloading (`IMPLEMENTED`):** All filesystem, git, shell, build, and test calls execute through `LocalBranchWorkspace` on isolated branch `agent/task-<task_id>` (protecting `main`/`master` and jailing paths to `workspace_root`). `ToolRegistry` stores outputs >4 KB in MinIO (`SHA-256` verified) while preserving small control metadata (`has_changes`, `passed`, `commit_sha`).
+4. **Sandboxed Implementation, Graph Discovery & Large-Output Offloading (`IMPLEMENTED`):** Agents can call `CodeGraphToolProvider` (`graph_explore` / `graph_impact`, UTF-8 `<= 3500` bytes with live-disk snippets) before wide filesystem reads. All filesystem, git, shell, build, and test calls execute through `LocalBranchWorkspace` on isolated branch `agent/task-<task_id>` (protecting `main`/`master` and jailing paths to `workspace_root`). `ToolRegistry` stores outputs >4 KB in MinIO (`SHA-256` verified) while preserving small control metadata (`has_changes`, `passed`, `commit_sha`).
 5. **Independent QA & Bounded Review Loops (`QA_VALIDATING` -> `REVIEWING` -> `APPROVED`):** QA and Reviewer execute independently (with fail-closed verdict parsing in live LLM mode) and loop back to `IMPLEMENTING` up to `max_review_fix_iterations=3`. Optional specialist delegation (`repository_explorer`, `debugger`, `test_explorer`, `api_specialist`) is guarded by `DelegationGuard` (`max_depth=2`, `max_children_per_parent=3`, `max_total_agents_per_task=12`).
 6. **Uncached Deploy & Production Verification (`DEPLOYING` -> `VERIFYING` -> `COMPLETED | ROLLBACK_REQUIRED`):** Deployment resolves `UNKNOWN` outcomes via uncached `verify_target_version`; Production Verifier runs uncached HTTP, Playwright browser, and observability SLO checks and triggers `rollback_release` + `ROLLBACK_REQUIRED` on failure.
 7. **Evidence-Backed Memory Ingestion (`COMPLETED`):** `RuntimeMemoryExtractor` extracts `MemoryCandidate`s linked to MinIO `ArtifactRef` (`SHA-256`). `MemoryPolicy` rejects claims lacking evidence and promotes QA-confirmed entries through `MemoryManager` (Install-Time Binding Gate) -> `transactional_outbox` -> `KnowledgeIngestionWorker` -> Neo4j.
@@ -93,13 +94,13 @@ stateDiagram-v2
 | Domain | Pure Pydantic v2 contracts, URNs (`urn:kfabric:...`), Ontology V1 (`1.0.0`), errors | `src/control_plane/domain/` |
 | Persistence | Single-writer PG store (`version` optimistic lock), checkpoints, telemetry, outbox | `src/control_plane/persistence/` |
 | Security | 0-LLM RFC 1918 / secret prompt scrubber & local `0o600` `LocalBindingManifest` store | `src/control_plane/security/` |
-| Memory | Neo4j provider, Topology Sync, Binding Gate, `SkillRegistry`, `MarkdownSkillImporter`, built-in contracts | `src/control_plane/memory/` |
-| Retrieval | Closed Cypher templates (multi-tenant `org` + scope), Entity Resolution, Overlay Simulator, Reranker | `src/control_plane/retrieval/` |
+| Memory | Neo4j provider, Topology Sync (`Python`/`TS`/`TreeSitter`/`ScipTopologyExtractor`), Binding Gate, `SkillRegistry`, `MarkdownSkillImporter`, built-in contracts | `src/control_plane/memory/`, `extractors/treesitter_extractor.py`, `extractors/scip_extractor.py` |
+| Retrieval | Closed Cypher templates (multi-tenant `org` + scope, directional callers/deps/tests), Entity Resolution, Overlay Simulator (`CALLS`), Reranker | `src/control_plane/retrieval/` |
 | Context | Role-specific `ContextComposer` (`retry_delta` + built-in contract hits), CP compaction, `PortableCheckpoint` | `src/control_plane/context/` |
-| Runtimes | `RuntimeRouter`, `EffectiveCapabilities`, `ADKNativeRuntime` (`before_model_callback` compaction), programmatic adapters | `src/control_plane/runtimes/` |
-| Tools | `LocalBranchWorkspace`, self-bounded FS + allowlisted `read_artifact` + `DeclarativeDeployProvider` + `McpToolProvider` | `src/control_plane/tools/` |
+| Runtimes | `RuntimeRouter`, `EffectiveCapabilities`, `ADKNativeRuntime` (`before_model_callback` compaction, typed `graph_explore`/`graph_impact`), programmatic adapters | `src/control_plane/runtimes/` |
+| Tools | `LocalBranchWorkspace`, `CodeGraphToolProvider`, self-bounded FS + allowlisted `read_artifact` + polyglot Dockerized toolchains + `DeclarativeDeployProvider` + `McpToolProvider` | `src/control_plane/tools/`, `providers/code_graph.py` |
 | Orchestration | State machine, `BudgetEnforcer`, `DelegationGuard`, `EpicOrchestrator`, `InProcessMessageBus` | `src/control_plane/orchestration/` |
-| Agents & CLI | `Supervisor`, read-only `EpicPlanner`, `control-plane` CLI (`run`, `deploy`, `skill import`), ADK `root_agent` | `src/control_plane/agents/`, `cli.py`, `agent.py` |
+| Agents & CLI | `Supervisor`, read-only `EpicPlanner`, `control-plane` CLI (`run`, `deploy`, `skill import`, `topology sync`), ADK `root_agent` | `src/control_plane/agents/`, `cli.py`, `agent.py` |
 
 ---
 
@@ -127,5 +128,5 @@ stateDiagram-v2
   - `adk_native` (`ADKNativeRuntime`): Reference runtime powered by Google ADK (`LlmAgent` + `Runner` + shared `InMemorySessionService`), supporting deterministic scriptable mode and live Gemini API execution.
   - Programmatic external adapters (`src/control_plane/runtimes/adapters/`): `AntigravityRuntime` (`antigravity`), `CopilotRuntime` (`copilot`), `ClaudeCodeRuntime` (`claude_code`), `CodexRuntime` (`codex`). External adapters only report healthy when their programmatic SDK/CLI surface is installed/enabled—never via GUI IDE surface scraping (`ADR-005`).
 - **Tool Providers (`src/control_plane/tools/providers/`):**
-  - Core injected by `Supervisor`: `FilesystemToolProvider` (`code_read` with line windowing, `code_search`, `code_write`, `code_edit`, `list_files`), `ArtifactReadToolProvider` (ContextPack-allowlisted `read_artifact`), `GitToolProvider` (`git_status`, `git_diff`, `git_commit`), `ShellBuildTestToolProvider` (`run_shell` with `stdin=DEVNULL`, `install_dependencies`, `run_build`, `run_unit_tests`, `run_static_analysis`).
+  - Core injected by `Supervisor`: `FilesystemToolProvider` (`code_read` with line windowing, `code_search`, `code_write`, `code_edit`, `list_files`), `CodeGraphToolProvider` (`graph_explore`, `graph_impact` — also injected into `EpicPlanner` when `RetrievalAPI` is configured), `ArtifactReadToolProvider` (ContextPack-allowlisted `read_artifact`), `GitToolProvider` (`git_status`, `git_diff`, `git_commit`), `ShellBuildTestToolProvider` (`run_shell` with `stdin=DEVNULL`, `install_dependencies`, `run_build`, `run_unit_tests`, `run_static_analysis` via Python, TypeScript/Tizen, Rust, C, C++, Bash, and Perl `ToolchainAdapter`s).
   - Pluggable release & verification providers (`extra_tool_providers`): `DeclarativeDeployProvider` (`deploy/targets.yaml`), `ReleaseDeploymentToolProvider`, `PlaywrightBrowserToolProvider` (`browser_check`), `HttpSmokeToolProvider` (`http_healthcheck`), `ObservabilityToolProvider` (`query_metrics`), and `McpToolProvider`.

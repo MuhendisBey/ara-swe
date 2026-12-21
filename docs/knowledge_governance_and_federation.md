@@ -35,7 +35,7 @@ ORDER BY m.observed_at DESC;
 2. **Inspect automated repository topology (`TopologySyncWorker`):**
 ```cypher
 MATCH (r:Repository)-[:CONTAINS*1..2]->(n)
-OPTIONAL MATCH (n)-[rel:DEPENDS_ON|TESTED_BY|EXPOSES]->(m)
+OPTIONAL MATCH (n)-[rel:DEPENDS_ON|CALLS|TESTED_BY|EXPOSES]->(m)
 RETURN r.name AS repo, labels(n) AS labels, n.id AS urn, n.name AS name, type(rel) AS edge, m.name AS target
 LIMIT 100;
 ```
@@ -52,6 +52,16 @@ MATCH (p:ProcessedOutboxEvent)
 RETURN p.id AS idempotency_key, p.topic AS topic, p.processed_at AS processed_at
 ORDER BY p.processed_at DESC
 LIMIT 50;
+```
+
+5. **Inspect compiler-verified SCIP edges (`ScipTopologyExtractor`, `IMP-GRA-03`):**
+```cypher
+MATCH (a)-[r:CALLS|DEPENDS_ON|TESTED_BY]->(b)
+WHERE r.extractor = 'scip'
+RETURN labels(a)[0] AS from_label, a.name AS from_name,
+       type(r) AS rel, r.precision AS precision, r.relation_kind AS relation_kind,
+       labels(b)[0] AS to_label, b.name AS to_name
+LIMIT 100;
 ```
 
 ### B. PostgreSQL Operational Store (`127.0.0.1:5432`)

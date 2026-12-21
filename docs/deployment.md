@@ -42,7 +42,15 @@ python3 -m venv .venv
 By default (`CONTROL_PLANE_LLM_MODE=deterministic`, `EMBEDDING_MODE=deterministic`), `ADKNativeRuntime` uses `DeterministicADKLlm` and `Neo4jMemoryProvider` uses `LocalDeterministicEmbedder` (`64` dimensions). This tests the entire PostgreSQL + Neo4j + MinIO + Git + ADK spine without external network calls or token spend:
 
 ```bash
-# Full test suite (unit + integration + S1-S15 / A1-A11 / M1-M12 / V1-V6)
+# Unit suite (safe: preserves live cp_postgres/cp_neo4j data)
+control-plane/.venv/bin/pytest control-plane/tests/unit/ -v
+
+# Tenant-isolated live Docker/Neo4j E2E suites (safe: preserves non-test data)
+control-plane/.venv/bin/pytest \
+  control-plane/tests/integration/test_v1_3_polyglot_expansion.py \
+  control-plane/tests/integration/test_graph_intelligence_e2e.py -v
+
+# Full integration suite (WARNING: conftest fixtures truncate cp_postgres/cp_neo4j)
 control-plane/.venv/bin/pytest control-plane/tests/ -v
 
 # End-to-end real Git clone vertical slice (I8)
@@ -200,6 +208,12 @@ PYTHONPATH=src .venv/bin/python -m control_plane.cli deploy \
 # 4. Import an external SKILL.md bundle into Neo4j Procedure + MinIO (progressive disclosure)
 PYTHONPATH=src .venv/bin/python -m control_plane.cli skill import /path/to/my-skill/SKILL.md \
   --org default-org --domain software-engineering --team core-platform --repo "*"
+
+# 5. Sync repository topology (baseline polyglot AST/Tree-sitter + optional SCIP index)
+PYTHONPATH=src .venv/bin/python -m control_plane.cli topology sync \
+  --repo-dir /path/to/target-repo \
+  --org default-org \
+  --scip-index /path/to/index.scip.json
 ```
 
 ---

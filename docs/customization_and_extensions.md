@@ -10,7 +10,7 @@ Each specialist profile is declared as a standalone YAML file validated by `Prof
 
 | Field | Type / Values | Effect |
 | :--- | :--- | :--- |
-| `profile` | `AgentProfileName` | Matches enum (`developer`, `qa`, `reviewer`, `deployment`, `production_verifier`, `repository_explorer`, `debugger`, `test_explorer`, `api_specialist`) |
+| `profile` | `AgentProfileName` | Matches enum (`planner`, `developer`, `qa`, `reviewer`, `deployment`, `production_verifier`, `repository_explorer`, `debugger`, `test_explorer`, `api_specialist`) |
 | `required_capabilities` | `list[Capability]` | Mandatory capabilities checked by `RuntimeRouter` against `EffectiveCapabilities` before dispatch |
 | `ordered_candidates` | `list[str]` | Ordered runtime preference list (e.g., `["antigravity", "copilot", "claude_code", "codex", "adk_native"]`) |
 | `can_spawn` | `list[AgentProfileName]` | Allowed specialist child profiles enforced by `DelegationGuard` (`D06`) |
@@ -148,13 +148,15 @@ To connect a new programmatic runtime:
 
 ---
 
-## 5. Customizing Cypher Retrieval Templates & Memory Governance
+## 5. Customizing Cypher Retrieval Templates, Graph Tools & Memory Governance
 
-- **Closed Cypher Templates (`ADR-011`):** Agents never issue free-form Cypher. New graph read patterns must be added as `QueryTemplateId` entries in `src/control_plane/retrieval/cypher_templates.py` with explicit parameterized filters:
+- **Closed Cypher Templates (`ADR-011`):** Agents never issue free-form Cypher. Built-in templates in `src/control_plane/retrieval/cypher_templates.py` include `VECTOR_LESSON_SEARCH`, `FULLTEXT_KNOWLEDGE_SEARCH`, `RESOLVE_TOPOLOGY_ENTITIES`, `BOUNDED_SUBGRAPH_FETCH`, `ACTIVE_RULES_AND_PROCEDURES`, `LINKED_EXPERIENCE_FOR_PROCEDURES`, `DIRECTIONAL_DEPENDENTS`, `DIRECTIONAL_DEPENDENCIES`, and `AFFECTED_TESTS`. New graph read patterns must be added as `QueryTemplateId` entries with explicit parameterized filters:
   - `n.org = $org` (strict tenant isolation),
+  - `($repository IS NULL OR ...)` (repository isolation),
   - `n.scope_type IN $allowed_scopes`,
   - `n.status IN $allowed_statuses`,
   - `coalesce(n.binding_valid, true) = true` (Binding Gate protection).
+- **`CodeGraphToolProvider` (`IMP-GRA-02`, `src/control_plane/tools/providers/code_graph.py`):** Exposes `graph_explore` and `graph_impact` under existing `Capability.CODE_READ`, returning compact UTF-8 `<= 3500`-byte payloads with live-disk snippets read strictly through `ExecutionWorkspace` (never stored in Neo4j). Controlled by standard `tool_policies.yaml` Hard Ceiling rules (`denied_tools: ["graph_explore"]` or `denied_capabilities: ["code_read"]`).
 - **Memory Promotion Strictness (`src/control_plane/memory/policy.py`):** Tune `MemoryPolicy(deny_unvalidated_lessons=True, min_confidence=0.6)` if you require higher/lower confidence thresholds before QA-unconfirmed `MemoryCandidate`s are retained as `CANDIDATE` vs `CORROBORATED` / `VALIDATED`.
 
 ---
@@ -171,6 +173,7 @@ To connect a new programmatic runtime:
   - Set `RepositoryRef(toolchain="rust" | "cpp" | "c" | "bash" | "perl" | "typescript" | "tizen" | "python", ...)` to override manifest/extension auto-detection, or register custom `ToolchainAdapter` implementations in `ToolchainRegistry`.
 - **Topology Extractors & Manifest Dependencies (`src/control_plane/memory/extractors/`, `topology_sync.py`):** `TopologySyncWorker` runs all matching `TopologyExtractor` plugins in `TopologyExtractorRegistry`:
   - `PythonTopologyExtractor` (`extractor_id="python"`), `TypeScriptTopologyExtractor` (`extractor_id="typescript"`), and `TreeSitterTopologyExtractor` (`extractor_id="treesitter_polyglot"`, covering `rust`, `c`, `cpp`, `bash`, and `perl` `Component`, `Module`, `Interface`, `Test`, `DEPENDS_ON`, and `TESTED_BY` subgraphs, including inline Rust `#[cfg(test)]`/`#[test]` modules and paired C/C++ headers).
+  - **Optional Compiler-Verified SCIP Layer (`IMP-GRA-03`, `ScipTopologyExtractor`):** Strictly opt-in (`scip_index_path` on `TopologySyncWorker.sync_repository(...)` or `control-plane topology sync --scip-index <path>`), requiring zero mandatory runtime dependencies. Reads `.scip.json`/`.json` directly, binary `.scip` via `scip` CLI (`shell=False`), or optional `scip_pb2`; rejects path traversal/absolute paths; scopes `local *` symbols per file; tolerates missing `SymbolInformation`; merges non-destructively onto baseline AST/TS/Tree-sitter nodes; and enriches colliding edges via `_dedupe_edges` with `extractor="scip"` and `precision="compiler_verified"`.
   - Manifest dependency nodes (`Repository -DEPENDS_ON-> Dependency`) are extracted automatically from `pyproject.toml`, `package.json`, `Cargo.toml`, `CMakeLists.txt` (`find_package`), `vcpkg.json`, and `cpanfile`.
 - **Greenfield Repositories:** `RepositoryRef.bootstrap_if_empty` defaults to `True`, allowing `LocalBranchWorkspace` to initialize an empty directory (or unborn Git repo) on `base_branch` with an anchor commit before isolating edits on `agent/task-<task_id>`. Directories containing nested `.git` child repositories (umbrella workspaces) are strictly rejected (`.control-plane-build`, `CMakeFiles`, and `target` build directories are excluded from workspace file listings).
 
