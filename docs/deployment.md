@@ -222,8 +222,8 @@ PYTHONPATH=src .venv/bin/python -m control_plane.cli topology sync \
 
 Public application code and private operational manifests are kept in **independent sibling repositories** (never Git submodules):
 
-- **`control-plane/` (`MIT`):** Public-ready source code, tests, `Dockerfile`, and local development Compose stack.
-- **`../control-plane-ops/` (`Proprietary`):** Private GitOps repository containing:
+- **`ara-swe` (local `control-plane/`, `AGPL-3.0-only`):** Public-ready source code, tests, `Dockerfile`, and local development Compose stack.
+- **`ara-swe-ops` (local `../control-plane-ops/`, `Proprietary`):** Private GitOps repository containing:
   - `justfile` — remote deployment, config sync, rollback, secret editing, status, and log recipes.
   - `.sops.yaml` — SOPS + `age` encryption rules for secrets.
   - `deploy.local.env.example` — template copied to gitignored `deploy.local.env` (`DEPLOY_HOST=deploy@192.0.2.10`, `DEPLOY_DIR=/opt/stacks/control-plane`, `SSH_KEY=~/.ssh/id_ed25519_homelab`, `GHCR_OWNER=your-github-owner`).

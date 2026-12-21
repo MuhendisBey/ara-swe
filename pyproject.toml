@@ -1,14 +1,16 @@
 [build-system]
-requires = ["setuptools>=75.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sw-engineering-control-plane"
+name = "ara-swe"
 version = "0.1.0"
-description = "Agent Runtime-Agnostic Software Engineering Control Plane (v1.2 Reconciled)"
+description = "ARA-SWE: Agent Runtime-Agnostic Software Engineering Control Plane (ADK, PostgreSQL, Neo4j, Tree-sitter, SCIP)"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "MIT"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Onur Gursoy" }]
 dependencies = [
     "pydantic>=2.10",
     "google-adk>=1.0",
@@ -34,6 +36,12 @@ dev = [
 
 [project.scripts]
 control-plane = "control_plane.cli:main"
+ara-swe = "control_plane.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/MuhendisBey/ara-swe"
+Repository = "https://github.com/MuhendisBey/ara-swe"
+Issues = "https://github.com/MuhendisBey/ara-swe/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

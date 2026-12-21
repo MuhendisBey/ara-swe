@@ -1,0 +1,23 @@
+{
+  "title": "ARA-SWE: Agent Runtime-Agnostic Software Engineering Control Plane",
+  "description": "Deterministic, runtime-agnostic software engineering control plane built on Google ADK, PostgreSQL (transactional outbox), Neo4j (Ontology V1 GraphRAG), MinIO (SHA-256 artifacts), 7-language Tree-sitter AST extraction, and optional compiler-verified SCIP topology enrichment.",
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "agpl-3.0-only",
+  "creators": [
+    {
+      "name": "Gursoy, Onur"
+    }
+  ],
+  "keywords": [
+    "ai-agents",
+    "software-engineering",
+    "control-plane",
+    "neo4j",
+    "graphrag",
+    "scip",
+    "google-adk"
+  ],
+  "version": "0.1.0",
+  "publication_date": "2026-12-21"
+}
