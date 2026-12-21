@@ -21,6 +21,7 @@ from control_plane.memory.providers.neo4j_graph import (
 )
 from control_plane.memory.providers.schema import apply_neo4j_schema, create_neo4j_driver
 from control_plane.memory.skill_importer import MarkdownSkillImporter
+from control_plane.memory.topology_sync import TopologySyncWorker
 from control_plane.orchestration.epic_orchestrator import EpicOrchestrator
 from control_plane.persistence.postgres_state import PostgresStateStore
 from control_plane.retrieval.retrieval_api import RetrievalAPI
@@ -143,6 +144,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit binding parameter override (repeatable).",
     )
     imp_p.add_argument("--report-out", type=Path, default=None, help="Optional path to write JSON import report.")
+
+    topo_p = sub.add_parser("topology", help="Synchronize repository topology into Neo4j.")
+    topo_sub = topo_p.add_subparsers(dest="topology_command", required=True)
+    sync_p = topo_sub.add_parser(
+        "sync",
+        help="Run baseline AST/TS/Tree-sitter topology sync with optional SCIP index enrichment.",
+    )
+    sync_p.add_argument("--repo-dir", type=Path, required=True, help="Target Git repository path.")
+    sync_p.add_argument("--org", default="default-org", help="Organization namespace.")
+    sync_p.add_argument("--domain", default="software-engineering", help="Domain namespace.")
+    sync_p.add_argument("--team", default="core-platform", help="Team namespace.")
+    sync_p.add_argument("--repo-name", default=None, help="Override repository name (defaults to dir name).")
+    sync_p.add_argument(
+        "--scip-index",
+        type=Path,
+        default=None,
+        help="Optional path to .scip.json or binary .scip index artifact.",
+    )
+    sync_p.add_argument("--report-out", type=Path, default=None, help="Optional path to write JSON sync summary.")
 
     return parser
 
@@ -318,6 +338,37 @@ def _skill_import_command(args: argparse.Namespace, settings: ControlPlaneSettin
     return 0
 
 
+def _topology_sync_command(args: argparse.Namespace, settings: ControlPlaneSettings) -> int:
+    repo_dir = args.repo_dir.expanduser().resolve()
+    repo_name = args.repo_name or repo_dir.name
+    driver = create_neo4j_driver(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+    apply_neo4j_schema(driver, vector_dimensions=settings.embedding_dimensions)
+    embedder = build_embedding_provider(settings)
+    neo4j_provider = Neo4jMemoryProvider(
+        driver,
+        embedder=embedder,
+        org=args.org,
+        domain=args.domain,
+        team=args.team,
+    )
+    worker = TopologySyncWorker(neo4j_provider)
+    try:
+        summary = worker.sync_repository(
+            repo_dir,
+            org=args.org,
+            domain=args.domain,
+            team=args.team,
+            repo_name=repo_name,
+            scip_index_path=args.scip_index,
+        )
+    finally:
+        driver.close()
+    out_json = summary.model_dump_json(indent=2)
+    _write_json_if_requested(args.report_out, out_json)
+    print(out_json)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -327,6 +378,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.skill_command == "import":
             return _skill_import_command(args, settings)
         parser.error(f"Unknown skill subcommand {args.skill_command!r}")
+        return 2
+
+    if args.command == "topology":
+        if args.topology_command == "sync":
+            return _topology_sync_command(args, settings)
+        parser.error(f"Unknown topology subcommand {args.topology_command!r}")
         return 2
 
     effective_llm_mode = args.llm_mode or settings.llm_mode

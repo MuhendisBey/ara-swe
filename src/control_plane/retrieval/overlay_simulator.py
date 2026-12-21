@@ -25,6 +25,7 @@ ALLOWED_OVERLAY_NODES = frozenset(
 ALLOWED_OVERLAY_EDGES = frozenset(
     {
         RelationshipType.DEPENDS_ON.value,
+        RelationshipType.CALLS.value,
         RelationshipType.TESTED_BY.value,
         RelationshipType.APPLIES_TO.value,
         RelationshipType.CAUSED.value,

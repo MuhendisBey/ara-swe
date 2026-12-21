@@ -7,7 +7,13 @@ from typing import Any
 from neo4j import Driver
 from pydantic import BaseModel, ConfigDict, Field
 
-from control_plane.memory.contracts import MemoryHit, MemoryQuery, MemoryStatus, MemoryType
+from control_plane.memory.contracts import (
+    MemoryHit,
+    MemoryQuery,
+    MemoryStatus,
+    MemoryType,
+    ProviderHealth,
+)
 from control_plane.memory.providers.neo4j_graph import Neo4jMemoryProvider, _scope_authority_label
 from control_plane.memory.validity import evaluate_entry_validity
 from control_plane.retrieval.cypher_templates import CYPHER_TEMPLATES, QueryTemplateId
@@ -37,6 +43,26 @@ class RetrievalRequest(BaseModel):
     max_paths: int = Field(ge=1, le=100, default=100)
 
 
+class DirectionalNeighbor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    urn: str
+    label: str
+    name: str
+    file_path: str | None = None
+    hop_distance: int = 1
+    rel_types: list[str] = Field(default_factory=list)
+
+
+class AffectedTestItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    urn: str
+    name: str
+    file_path: str | None = None
+    hop_distance: int = 1
+
+
 class RetrievalResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -52,6 +78,100 @@ class RetrievalAPI:
         self._driver = driver
         self._provider = provider
         self._resolver = EntityResolver(driver)
+
+    def health(self) -> ProviderHealth:
+        return self._provider.health()
+
+    def find_dependents(
+        self,
+        *,
+        seed_urns: list[str],
+        org: str = "default-org",
+        repository: str | None = None,
+        limit: int = 20,
+    ) -> list[DirectionalNeighbor]:
+        if not seed_urns:
+            return []
+        bounded_limit = max(1, min(50, int(limit)))
+        with self._driver.session() as session:
+            rows = session.run(
+                CYPHER_TEMPLATES[QueryTemplateId.DIRECTIONAL_DEPENDENTS],
+                seed_urns=seed_urns,
+                org=org,
+                repository=repository,
+                limit=bounded_limit,
+            ).data()
+        return [
+            DirectionalNeighbor(
+                urn=row["urn"],
+                label=row.get("label") or "Module",
+                name=row.get("name") or row["urn"],
+                file_path=row.get("file_path"),
+                hop_distance=int(row.get("hop_distance") or 1),
+                rel_types=list(row.get("rel_types") or []),
+            )
+            for row in rows
+        ]
+
+    def find_dependencies(
+        self,
+        *,
+        seed_urns: list[str],
+        org: str = "default-org",
+        repository: str | None = None,
+        limit: int = 20,
+    ) -> list[DirectionalNeighbor]:
+        if not seed_urns:
+            return []
+        bounded_limit = max(1, min(50, int(limit)))
+        with self._driver.session() as session:
+            rows = session.run(
+                CYPHER_TEMPLATES[QueryTemplateId.DIRECTIONAL_DEPENDENCIES],
+                seed_urns=seed_urns,
+                org=org,
+                repository=repository,
+                limit=bounded_limit,
+            ).data()
+        return [
+            DirectionalNeighbor(
+                urn=row["urn"],
+                label=row.get("label") or "Module",
+                name=row.get("name") or row["urn"],
+                file_path=row.get("file_path"),
+                hop_distance=int(row.get("hop_distance") or 1),
+                rel_types=list(row.get("rel_types") or []),
+            )
+            for row in rows
+        ]
+
+    def find_affected_tests(
+        self,
+        *,
+        seed_urns: list[str],
+        org: str = "default-org",
+        repository: str | None = None,
+        limit: int = 20,
+    ) -> list[AffectedTestItem]:
+        if not seed_urns:
+            return []
+        bounded_limit = max(1, min(50, int(limit)))
+        with self._driver.session() as session:
+            rows = session.run(
+                CYPHER_TEMPLATES[QueryTemplateId.AFFECTED_TESTS],
+                seed_urns=seed_urns,
+                org=org,
+                repository=repository,
+                limit=bounded_limit,
+            ).data()
+        return [
+            AffectedTestItem(
+                urn=row["urn"],
+                name=row.get("name") or row["urn"],
+                file_path=row.get("file_path"),
+                hop_distance=int(row.get("hop_distance") or 1),
+            )
+            for row in rows
+        ]
 
     def retrieve(self, request: RetrievalRequest) -> RetrievalResponse:
         query = request.query

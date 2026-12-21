@@ -24,13 +24,14 @@ from control_plane.memory.builtin_contracts import (
 from control_plane.memory.contracts import MemoryHit
 from control_plane.observability.telemetry import record_agent_telemetry
 from control_plane.persistence.postgres_state import PostgresStateStore
-from control_plane.retrieval.retrieval_api import RetrievalResponse
+from control_plane.retrieval.retrieval_api import RetrievalAPI, RetrievalResponse
 from control_plane.runtimes.adk_native import ADKNativeRuntime
 from control_plane.runtimes.contracts import AgentResult, ContextPack, WorkerRuntime
 from control_plane.runtimes.router import RuntimeRouter
 from control_plane.runtimes.session_metadata import RuntimeSessionRegistry
 from control_plane.tools.policy import Neo4jPolicyRule, ToolPolicyEngine
 from control_plane.tools.providers.artifact_reader import ArtifactReadToolProvider
+from control_plane.tools.providers.code_graph import CodeGraphToolProvider
 from control_plane.tools.providers.filesystem import FilesystemToolProvider
 from control_plane.tools.registry import ToolRegistry
 from control_plane.tools.workspace import CommandResult, WorkspaceInfo
@@ -257,12 +258,14 @@ class EpicPlanner:
         *,
         artifact_store: MinioArtifactStore | None = None,
         pg_store: PostgresStateStore | None = None,
+        retrieval_api: RetrievalAPI | None = None,
         external_runtimes: dict[str, WorkerRuntime] | None = None,
         neo4j_policies: list[Neo4jPolicyRule] | None = None,
         llm_mode: str | None = None,
     ) -> None:
         self._artifacts = artifact_store
         self._pg = pg_store
+        self._retrieval = retrieval_api
         self._external_runtimes = dict(external_runtimes or {})
         self._neo4j_policies = list(neo4j_policies or [])
         self._llm_mode = llm_mode
@@ -292,6 +295,15 @@ class EpicPlanner:
         policy_engine = ToolPolicyEngine()
         registry = ToolRegistry(policy_engine, artifact_store=self._artifacts)
         registry.register_provider(FilesystemToolProvider(workspace, self._artifacts))
+        if self._retrieval is not None:
+            registry.register_provider(
+                CodeGraphToolProvider(
+                    self._retrieval,
+                    workspace,
+                    org=repo_ref.org,
+                    repository=repo_ref.repo_name,
+                )
+            )
         if self._artifacts is not None:
             registry.register_provider(ArtifactReadToolProvider(self._artifacts))
 

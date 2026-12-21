@@ -209,6 +209,7 @@ def _build_role_instruction(
     if profile == AgentProfileName.REVIEWER:
         return (
             base
+            + "Prefer graph_explore / graph_impact once before broad list_files or repeated full-file code_read calls; use ranged code_read only for lines you plan to inspect in detail or edit. "
             + "You MUST run git_status and git_diff (and when reading changed files/tests with code_read, omit line bounds for files <= 300 lines or request wide 150-300 line blocks per call) before deciding. "
             + "Evaluate EVERY entry in acceptance_criteria individually with concrete file/test evidence. "
             + "You MUST return CHANGES_REQUESTED if any boundary or negative edge-case mentioned in acceptance_criteria lacks an explicit unit test. "
@@ -220,6 +221,7 @@ def _build_role_instruction(
     if profile == AgentProfileName.QA:
         return (
             base
+            + "Prefer graph_explore / graph_impact once before broad list_files or repeated full-file code_read calls; use ranged code_read only for lines you plan to inspect in detail or edit. "
             + f'You MUST run run_static_analysis and run_unit_tests(target="{test_target}") before deciding. '
             + "Respond ONLY with valid JSON (no prose outside JSON): "
             + '{"summary": "<concise QA summary>", "verdict": "PASS" | "FAIL", '
@@ -234,6 +236,7 @@ def _build_role_instruction(
         return (
             base
             + retry_hint
+            + "Prefer graph_explore / graph_impact once before broad list_files or repeated full-file code_read calls; use ranged code_read only for lines you plan to inspect in detail or edit. "
             + "Honor retrieved_knowledge (including any active Procedure/Lesson rules and built-in config contracts; call read_artifact if an artifact URI or SKILL.md detail is needed). "
             + "Use code_read(path) without line bounds for files <= 300 lines or request wide 150-300 line blocks in a single call (avoid repeated small-chunk reads), code_search to locate symbols/usages without shell grep/sed loops, and code_edit for surgical edits (or code_write for new files). "
             + "Call install_dependencies if a dependencies manifest exists, "
@@ -253,6 +256,7 @@ def _build_role_instruction(
     if profile == AgentProfileName.PLANNER:
         return (
             base
+            + "Prefer graph_explore / graph_impact once before broad list_files or repeated full-file code_read calls; use ranged code_read only for lines you plan to inspect in detail or edit. "
             + "You have read-only workspace inspection tools (list_files, code_read, code_search; when calling code_read, omit line bounds or request wide 150-300 line blocks per call). Inspect existing_files if present. "
             + "1. Extract invariant architectural, security, compatibility, and coding-standard constraints into `extracted_rules`. "
             + "2. If the repository is greenfield or requests a multi-component system, decompose into 3 to 6 topologically ordered vertical slices (each <= 5 estimated_files, independently buildable & testable, zero overlapping estimated_files between parallel slices; include `.control-plane/quality_gates.yaml` in slice-1 when strict static/compatibility rules apply and `deploy/targets.yaml` when deployment targets are requested). "
@@ -831,6 +835,40 @@ class ADKNativeRuntime:
                 return exec_fn("query_metrics", {})
             tools.append(FunctionTool(query_metrics))
 
+        if "graph_explore" in resolved:
+            def graph_explore(
+                query: str = "",
+                files: list[str] | None = None,
+                symbols: list[str] | None = None,
+                include_snippets: bool = True,
+            ) -> dict[str, Any]:
+                """Single-call compound graph discovery returning entities, dependencies, dependents, affected tests, active rules/lessons, and live-disk snippets."""
+                return exec_fn(
+                    "graph_explore",
+                    {
+                        "query": query,
+                        "files": list(files or []),
+                        "symbols": list(symbols or []),
+                        "include_snippets": include_snippets,
+                    },
+                )
+            tools.append(FunctionTool(graph_explore))
+
+        if "graph_impact" in resolved:
+            def graph_impact(
+                changed_files: list[str] | None = None,
+                modified_symbols: list[str] | None = None,
+            ) -> dict[str, Any]:
+                """Run zero-mutation ephemeral what-if impact simulation returning SIMULATED_IMPACT items, affected tests, and active related rules."""
+                return exec_fn(
+                    "graph_impact",
+                    {
+                        "changed_files": list(changed_files or []),
+                        "modified_symbols": list(modified_symbols or []),
+                    },
+                )
+            tools.append(FunctionTool(graph_impact))
+
         # Bind any dynamically discovered tools (e.g., McpToolProvider tools) cleanly to FunctionTool
         builtin_names = {
             "list_files",
@@ -853,6 +891,8 @@ class ADKNativeRuntime:
             "http_healthcheck",
             "browser_check",
             "query_metrics",
+            "graph_explore",
+            "graph_impact",
         }
         for dyn_name, reg_entry in resolved.items():
             if dyn_name in builtin_names:

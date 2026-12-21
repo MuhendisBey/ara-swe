@@ -76,6 +76,7 @@ from control_plane.runtimes.session_metadata import RuntimeSessionRegistry
 from control_plane.tools.contracts import ToolProvider
 from control_plane.tools.policy import Neo4jPolicyRule, ToolPolicyEngine
 from control_plane.tools.providers.artifact_reader import ArtifactReadToolProvider
+from control_plane.tools.providers.code_graph import CodeGraphToolProvider
 from control_plane.tools.providers.declarative_deploy import DeclarativeDeployProvider
 from control_plane.tools.providers.filesystem import FilesystemToolProvider
 from control_plane.tools.providers.git_tools import GitToolProvider
@@ -158,6 +159,8 @@ class Supervisor:
         task_id: str,
         repo_path: str,
         base_branch: str,
+        org: str = "default-org",
+        repo_name: str | None = None,
         bootstrap_if_empty: bool = True,
         toolchain: str | None = None,
         extra_providers: list[ToolProvider] | None = None,
@@ -186,6 +189,15 @@ class Supervisor:
                 explicit_toolchain=toolchain,
             )
         )
+        if self._retrieval is not None:
+            registry.register_provider(
+                CodeGraphToolProvider(
+                    self._retrieval,
+                    workspace,
+                    org=org,
+                    repository=repo_name,
+                )
+            )
         if self._enable_declarative_deploy or self._deploy_binding_manifest is not None:
             registry.register_provider(
                 DeclarativeDeployProvider(
@@ -263,6 +275,8 @@ class Supervisor:
             task_id=tid,
             repo_path=repo_ref.repo_path,
             base_branch=repo_ref.base_branch,
+            org=repo_ref.org,
+            repo_name=repo_ref.repo_name,
             bootstrap_if_empty=repo_ref.bootstrap_if_empty,
             toolchain=repo_ref.toolchain,
             source_ref=inherit_from_branch,
@@ -449,6 +463,8 @@ class Supervisor:
                             task_id=tid,
                             repo_path=repo_ref.repo_path,
                             base_branch=repo_ref.base_branch,
+                            org=repo_ref.org,
+                            repo_name=repo_ref.repo_name,
                             bootstrap_if_empty=repo_ref.bootstrap_if_empty,
                             toolchain=repo_ref.toolchain,
                             denied_runtimes={failed_rt_id},
@@ -864,6 +880,8 @@ class Supervisor:
             task_id=task_id,
             repo_path=repo_ref.repo_path,
             base_branch=repo_ref.base_branch,
+            org=repo_ref.org,
+            repo_name=repo_ref.repo_name,
             bootstrap_if_empty=repo_ref.bootstrap_if_empty,
             toolchain=repo_ref.toolchain,
         )
@@ -1030,6 +1048,8 @@ class Supervisor:
             task_id=tid,
             repo_path=repo_ref.repo_path,
             base_branch=repo_ref.base_branch,
+            org=repo_ref.org,
+            repo_name=repo_ref.repo_name,
             bootstrap_if_empty=repo_ref.bootstrap_if_empty,
             toolchain=repo_ref.toolchain,
         )
@@ -1390,6 +1410,8 @@ class Supervisor:
             task_id=task_id,
             repo_path=repo_ref.repo_path,
             base_branch=repo_ref.base_branch,
+            org=repo_ref.org,
+            repo_name=repo_ref.repo_name,
             bootstrap_if_empty=repo_ref.bootstrap_if_empty,
             toolchain=repo_ref.toolchain,
         )

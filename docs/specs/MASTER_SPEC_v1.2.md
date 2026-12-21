@@ -80,6 +80,9 @@ It is backed by a **Neo4j-first Engineering Knowledge Graph**, **PostgreSQL oper
   - **0-LLM Secret & LAN-IP Binding Extractor (`security/binding_extractor.py`):** Deterministically extracts private RFC 1918 IPv4 addresses, credentials, `KEY=VALUE` assignments, and labeled infrastructure parameters *before* raw prompts reach MinIO, Neo4j, Git, or any LLM, persisting a local `0o600` `LocalBindingManifest` at `~/.control-plane/bindings/<repo>.yaml` and scrubbing literal values into `${VAR}` placeholders while preserving RFC 5737 doc examples (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`).
   - **Runtime-Agnostic Planner (`agents/planner.py`, `config/profiles/planner.yaml`):** `AgentProfileName.PLANNER` (`required_capabilities: [code_read]`, enforced read-only workspace access) routes through `RuntimeRouter` + `WorkerRuntime` to decompose greenfield prompts into topologically ordered vertical slices (target `<= 5` `estimated_files` each; single-slice for brownfield follow-ups) with extracted invariant `Rule`s and explicit negative/boundary `acceptance_criteria`, validated by 0-LLM `validate_epic_plan` (DAG cycle, dependency, criteria, file-budget, and parallel overlap checks).
   - **Epic Orchestrator, CLI, Tool Ergonomics & Progressive Contracts (`orchestration/epic_orchestrator.py`, `cli.py`, V1.2):** Seeds `ExtractedRule` + built-in `DeployTargetsFile`/`QualityGatesFile` contracts (`memory/builtin_contracts.py`) into Neo4j (`RepositoryValidity("*")`), exposes `control-plane run` (`--resume-verification` inheriting committed branch work directly into `QA_VALIDATING -> REVIEWING`), `control-plane deploy` (standalone `Supervisor.run_standalone_deploy` with full budget & `model_used` telemetry), and `control-plane skill import` (`memory/skill_importer.py` archiving full `SKILL.md` in MinIO with compact Neo4j `Procedure` summary). Tool ergonomics preserve `>4KB` offloading for unbounded tools (`A8`) while marking windowed `code_read(start_line, end_line)`, `code_search`, `code_edit`, and allowlisted `read_artifact` as self-bounded, backed by `before_model_callback` sliding-window `FunctionResponse` compaction and `retry_delta` context tightening.
+- **Graph Intelligence Extensions (`IMP-GRA-02` & `IMP-GRA-03` — Optional `ADR-013`/`ADR-019` Enhancement):**
+  - **`CodeGraphToolProvider` (`IMP-GRA-02`, `tools/providers/code_graph.py`):** Exposes two read-only compound tools (`graph_explore`, `graph_impact`) reusing `Capability.CODE_READ` (zero new enum values), backed by closed parameterized Cypher templates (`DIRECTIONAL_DEPENDENTS`, `DIRECTIONAL_DEPENDENCIES`, `AFFECTED_TESTS` in `retrieval/cypher_templates.py`), `CALLS` traversal in `ALLOWED_OVERLAY_EDGES` (`retrieval/overlay_simulator.py`), UTF-8 `<= 3500`-byte output budgeting, live-disk snippet reads strictly inside `ExecutionWorkspace`, and explicit typed `FunctionTool` bindings in `ADKNativeRuntime`.
+  - **`ScipTopologyExtractor` (`IMP-GRA-03`, `memory/extractors/scip_extractor.py`):** Zero-new-mandatory-dependency optional layer loading `.scip.json`/`.json` directly (or binary `.scip` via `scip` CLI `shell=False` / optional `scip_pb2` hook), normalizing document paths against traversal, scoping `local *` symbols per file, emitting factual `CALLS`/`DEPENDS_ON`/`TESTED_BY` edges with `extractor="scip"` / `precision="compiler_verified"`, and merging non-destructively onto baseline AST/TS/Tree-sitter topology in `TopologySyncWorker.sync_repository(..., scip_index_path=...)` and `control-plane topology sync --scip-index`.
 
 ---
 
@@ -238,7 +241,7 @@ It is backed by a **Neo4j-first Engineering Knowledge Graph**, **PostgreSQL oper
 ## 7. Canonical Repository Blueprint (`src/control_plane/`)
 ```text
 src/control_plane/
-├── cli.py                   # Unified `control-plane run`, `deploy` & `skill import` CLI entrypoint (ADR-021)
+├── cli.py                   # Unified `control-plane run`, `deploy`, `skill import` & `topology sync` CLI entrypoint (ADR-021)
 ├── domain/                  # TaskState, EpicPlan, AgentMessage, WorkOrders, Results, URNs, ScopeLevel, BindingManifest
 ├── agents/                  # supervisor, planner, developer, qa, reviewer, deployment, production_verifier
 ├── orchestration/           # state_machine, delegation, budgets, policy_engine, message_bus, epic_orchestrator
@@ -255,13 +258,13 @@ src/control_plane/
 │   ├── skill_registry.py    # Neo4j-backed Living Skill/Procedure lifecycle & Binding Gate (ADR-020)
 │   ├── skill_importer.py    # Markdown SKILL.md -> MinIO progressive disclosure & Neo4j Procedure importer (V1.2)
 │   ├── builtin_contracts.py # Canonical DeployTargetsFile & QualityGatesFile schema contracts (V1.2)
-│   ├── extractors/          # TopologyExtractor port, Python & TypeScript/Tizen extractors (ADR-019)
+│   ├── extractors/          # TopologyExtractor port, Python, TypeScript/Tizen, Tree-sitter & optional SCIP extractors (ADR-019, IMP-GRA-03)
 │   └── providers/
 │       └── neo4j_graph.py   # authoritative V1 Neo4j graph + full-text + vector provider
 ├── retrieval/               # retrieval_api, entity_resolution, cypher_templates, overlay_simulator, reranker
 ├── context/                 # context_builder, compaction, portable_checkpoint
 ├── runtimes/                # contracts, router, capability_registry, session_metadata, adk_native, adapters/
-├── tools/                   # contracts, registry, policy, workspace, toolchains/, providers/ (incl. mcp_bridge, declarative_deploy)
+├── tools/                   # contracts, registry, policy, workspace, toolchains/, providers/ (incl. code_graph, mcp_bridge, declarative_deploy)
 ├── artifacts/               # object_store (MinIO/S3), manifest, checksums
 └── observability/           # structured events, metrics, audit log
 ```

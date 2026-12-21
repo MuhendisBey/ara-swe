@@ -479,6 +479,7 @@ class EpicOrchestrator:
             planner = EpicPlanner(
                 artifact_store=self._artifacts,
                 pg_store=self._pg,
+                retrieval_api=self._retrieval,
                 external_runtimes=self._external_runtimes,
                 llm_mode=self._llm_mode,
             )

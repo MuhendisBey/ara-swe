@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from control_plane.domain.ontology import NodeLabel, RelationshipType
 from control_plane.domain.urns import build_urn
 from control_plane.memory.extractors import (
+    ScipTopologyExtractor,
     TopologyExtractorRegistry,
     build_default_extractor_registry,
 )
@@ -31,6 +32,8 @@ class TopologySyncSummary(BaseModel):
     components: list[str] = Field(default_factory=list)
     interfaces: list[str] = Field(default_factory=list)
     tests: list[str] = Field(default_factory=list)
+    scip_edges_added: int = 0
+    scip_warnings: list[str] = Field(default_factory=list)
 
 
 class TopologySyncWorker:
@@ -53,6 +56,7 @@ class TopologySyncWorker:
         domain: str = "software-engineering",
         team: str = "core-platform",
         repo_name: str | None = None,
+        scip_index_path: str | Path | None = None,
     ) -> TopologySyncSummary:
         root = Path(repo_path).resolve()
         name = repo_name or root.name
@@ -147,7 +151,7 @@ class TopologySyncWorker:
                     }
                 )
 
-        # 3. Pluggable language TopologyExtractors (Python AST, TypeScript/Tizen, etc.)
+        # 3. Pluggable language TopologyExtractors (Python AST, TypeScript/Tizen, Tree-sitter, etc.)
         extracted = self._extractors.extract_all(
             root,
             repo_urn=repo_urn,
@@ -158,6 +162,40 @@ class TopologySyncWorker:
         )
         nodes.update(extracted.nodes)
         edges.extend(extracted.edges)
+        components_set = set(extracted.components)
+
+        # 4. Optional compiler-verified SCIP overlay (non-destructive merge)
+        scip_edges_added = 0
+        scip_warnings: list[str] = []
+        if scip_index_path is not None:
+            scip_extractor = ScipTopologyExtractor(scip_index_path)
+            scip_extracted, scip_diag = scip_extractor.extract_with_diagnostics(
+                root,
+                repo_urn=repo_urn,
+                repo_name=name,
+                org=org,
+                domain=domain,
+                team=team,
+            )
+            scip_warnings.extend(scip_diag.warnings)
+            components_set.update(scip_extracted.components)
+            for urn, scip_props in scip_extracted.nodes.items():
+                if urn in nodes:
+                    # Preserve baseline keys (label, name, file_path, component, symbol_name, repository)
+                    merged = dict(nodes[urn])
+                    for key, value in scip_props.items():
+                        if key not in merged or merged[key] in (None, ""):
+                            merged[key] = value
+                    nodes[urn] = merged
+                else:
+                    nodes[urn] = dict(scip_props)
+            baseline_edge_keys = {(e["from_id"], e["rel"], e["to_id"]) for e in edges}
+            for scip_edge in scip_extracted.edges:
+                edge_key = (scip_edge["from_id"], scip_edge["rel"], scip_edge["to_id"])
+                if edge_key not in baseline_edge_keys:
+                    scip_edges_added += 1
+                    baseline_edge_keys.add(edge_key)
+                edges.append(scip_edge)
 
         deduped_edges = self._dedupe_edges(edges)
         for node_props in nodes.values():
@@ -176,9 +214,11 @@ class TopologySyncWorker:
             branch=branch,
             nodes_upserted=result["nodes"],
             edges_upserted=result["edges"],
-            components=extracted.components,
+            components=sorted(components_set),
             interfaces=[n["name"] for n in nodes.values() if n["label"] == NodeLabel.INTERFACE.value],
             tests=[n["file_path"] for n in nodes.values() if n["label"] == NodeLabel.TEST.value],
+            scip_edges_added=scip_edges_added,
+            scip_warnings=scip_warnings,
         )
 
     @staticmethod
@@ -287,11 +327,23 @@ class TopologySyncWorker:
 
     @staticmethod
     def _dedupe_edges(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        seen: set[tuple[str, str, str]] = set()
+        by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
         unique: list[dict[str, Any]] = []
         for edge in edges:
             key = (edge["from_id"], edge["rel"], edge["to_id"])
-            if key not in seen:
-                seen.add(key)
-                unique.append(edge)
+            existing = by_key.get(key)
+            if existing is None:
+                entry: dict[str, Any] = {
+                    "from_id": edge["from_id"],
+                    "rel": edge["rel"],
+                    "to_id": edge["to_id"],
+                }
+                if edge.get("props"):
+                    entry["props"] = dict(edge["props"])
+                by_key[key] = entry
+                unique.append(entry)
+            elif edge.get("props"):
+                merged_props = dict(existing.get("props") or {})
+                merged_props.update(edge["props"])
+                existing["props"] = merged_props
         return unique

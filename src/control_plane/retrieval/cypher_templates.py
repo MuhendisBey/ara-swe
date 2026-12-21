@@ -12,6 +12,9 @@ class QueryTemplateId(StrEnum):
     BOUNDED_SUBGRAPH_FETCH = "BOUNDED_SUBGRAPH_FETCH"
     ACTIVE_RULES_AND_PROCEDURES = "ACTIVE_RULES_AND_PROCEDURES"
     LINKED_EXPERIENCE_FOR_PROCEDURES = "LINKED_EXPERIENCE_FOR_PROCEDURES"
+    DIRECTIONAL_DEPENDENTS = "DIRECTIONAL_DEPENDENTS"
+    DIRECTIONAL_DEPENDENCIES = "DIRECTIONAL_DEPENDENCIES"
+    AFFECTED_TESTS = "AFFECTED_TESTS"
 
 
 CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
@@ -103,6 +106,103 @@ CYPHER_TEMPLATES: dict[QueryTemplateId, str] = {
         OPTIONAL MATCH (exp)-[:SUPPORTED_BY]->(ev:Evidence)
         OPTIONAL MATCH (exp)-[:APPLIES_TO]->(target)
         RETURN exp AS n, 0.90 AS score, collect(DISTINCT ev) AS evidences, collect(DISTINCT target.id) AS targets
+        LIMIT $limit
+    """,
+    QueryTemplateId.DIRECTIONAL_DEPENDENTS: """
+        MATCH (seed)
+        WHERE seed.id IN $seed_urns
+          AND seed.org = $org
+          AND ($repository IS NULL OR coalesce(seed.repository, $repository) = $repository)
+        OPTIONAL MATCH (owner:Module)-[:EXPOSES]->(seed)
+        WHERE owner.org = $org
+          AND ($repository IS NULL OR coalesce(owner.repository, $repository) = $repository)
+        WITH collect(DISTINCT seed) + collect(DISTINCT owner) AS raw_targets
+        UNWIND raw_targets AS target
+        WITH DISTINCT target
+        WHERE target IS NOT NULL
+        MATCH path = (caller)-[:DEPENDS_ON|CALLS*1..2]->(target)
+        WHERE caller.id <> target.id
+          AND NOT caller.id IN $seed_urns
+          AND (caller:Component OR caller:Module OR caller:Interface OR caller:Test)
+          AND all(
+              nd IN nodes(path)
+              WHERE coalesce(nd.org, $org) = $org
+                AND ($repository IS NULL OR coalesce(nd.repository, $repository) = $repository)
+          )
+        WITH caller, path
+        ORDER BY length(path) ASC
+        WITH caller, collect(path)[0] AS shortest
+        RETURN caller.id AS urn,
+               labels(caller)[0] AS label,
+               coalesce(caller.name, caller.id) AS name,
+               caller.file_path AS file_path,
+               length(shortest) AS hop_distance,
+               [rel IN relationships(shortest) | type(rel)] AS rel_types
+        ORDER BY hop_distance ASC, urn ASC
+        LIMIT $limit
+    """,
+    QueryTemplateId.DIRECTIONAL_DEPENDENCIES: """
+        MATCH (seed)
+        WHERE seed.id IN $seed_urns
+          AND seed.org = $org
+          AND ($repository IS NULL OR coalesce(seed.repository, $repository) = $repository)
+        OPTIONAL MATCH (owner:Module)-[:EXPOSES]->(seed)
+        WHERE owner.org = $org
+          AND ($repository IS NULL OR coalesce(owner.repository, $repository) = $repository)
+        WITH collect(DISTINCT seed) + collect(DISTINCT owner) AS raw_sources
+        UNWIND raw_sources AS src
+        WITH DISTINCT src
+        WHERE src IS NOT NULL
+        MATCH path = (src)-[:DEPENDS_ON|CALLS*1..2]->(dep)
+        WHERE dep.id <> src.id
+          AND NOT dep.id IN $seed_urns
+          AND (dep:Component OR dep:Module OR dep:Interface OR dep:Dependency)
+          AND all(
+              nd IN nodes(path)
+              WHERE coalesce(nd.org, $org) = $org
+                AND ($repository IS NULL OR coalesce(nd.repository, $repository) = $repository)
+          )
+        WITH dep, path
+        ORDER BY length(path) ASC
+        WITH dep, collect(path)[0] AS shortest
+        RETURN dep.id AS urn,
+               labels(dep)[0] AS label,
+               coalesce(dep.name, dep.id) AS name,
+               dep.file_path AS file_path,
+               length(shortest) AS hop_distance,
+               [rel IN relationships(shortest) | type(rel)] AS rel_types
+        ORDER BY hop_distance ASC, urn ASC
+        LIMIT $limit
+    """,
+    QueryTemplateId.AFFECTED_TESTS: """
+        MATCH (seed)
+        WHERE seed.id IN $seed_urns
+          AND seed.org = $org
+          AND ($repository IS NULL OR coalesce(seed.repository, $repository) = $repository)
+        OPTIONAL MATCH (owner:Module)-[:EXPOSES]->(seed)
+        WHERE owner.org = $org
+          AND ($repository IS NULL OR coalesce(owner.repository, $repository) = $repository)
+        OPTIONAL MATCH (seed)-[:CONTAINS]->(child:Module)
+        WHERE seed:Component
+          AND child.org = $org
+          AND ($repository IS NULL OR coalesce(child.repository, $repository) = $repository)
+        WITH collect(DISTINCT seed) + collect(DISTINCT owner) + collect(DISTINCT child) AS raw_bases
+        UNWIND raw_bases AS base
+        WITH DISTINCT base
+        WHERE base IS NOT NULL
+        MATCH path = (base)<-[:DEPENDS_ON|CALLS*0..2]-(m)-[:TESTED_BY]->(t:Test)
+        WHERE t.org = $org
+          AND ($repository IS NULL OR coalesce(t.repository, $repository) = $repository)
+          AND all(
+              nd IN nodes(path)
+              WHERE coalesce(nd.org, $org) = $org
+                AND ($repository IS NULL OR coalesce(nd.repository, $repository) = $repository)
+          )
+        RETURN t.id AS urn,
+               coalesce(t.name, t.id) AS name,
+               t.file_path AS file_path,
+               min(length(path)) AS hop_distance
+        ORDER BY hop_distance ASC, file_path ASC
         LIMIT $limit
     """,
 }
