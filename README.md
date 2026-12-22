@@ -13,10 +13,6 @@
 
 Release **`v0.1.0`** (implementing Architecture Milestones `I0–I8` and `V1.1–V1.3`, `ADR-001`–`ADR-021`, `IMP-GRA-02`, and `IMP-GRA-03`): a vendor- and runtime-agnostic orchestration engine and **federated engineering knowledge fabric team-node** built on **Google ADK**, **PostgreSQL**, **Neo4j**, and **MinIO**. It decouples canonical task state, hard-ceiling safety policies, Git/path sandboxing, and portable checkpoints from any single coding agent or LLM provider—while turning every delivery cycle into evidenced, URN-addressed, ontology-typed graph knowledge.
 
-![Software Engineering Control Plane Architecture Banner](docs/images/banner.jpg)
-
-*AI-generated conceptual render illustrating the multi-agent engineering control plane and Neo4j knowledge graph topology.*
-
 > [!NOTE]
 > **Public-Safe & GitOps Separation:** This repository (`AGPL-3.0-only`) contains zero real secrets, tokens, or private LAN addresses. All examples use **RFC 5737** documentation IPs (`192.0.2.x`) and placeholder tokens (`YOUR_API_KEY_HERE`). Private operational manifests and SOPS/`age`-encrypted secrets live in a separate sibling repository (`ara-swe-ops` / local `control-plane-ops/`), while prompt-scrubbed host bindings are stored locally outside Git at `~/.control-plane/bindings/<repo>.yaml` (`0600`).
 
