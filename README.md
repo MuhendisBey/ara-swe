@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.jpg" alt="ARA-SWE — Control Plane Logo" width="560">
+</p>
+
 # ARA-SWE — Agent Runtime-Agnostic Software Engineering Control Plane (`v0.1.0`)
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg)](LICENSE)
