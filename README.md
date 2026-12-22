@@ -9,7 +9,7 @@
 [![Runtime: Google ADK](https://img.shields.io/badge/Runtime-Google%20ADK-4285F4.svg?logo=google&logoColor=white)](src/control_plane/runtimes/adk_native.py)
 [![Spine: PostgreSQL · Neo4j · MinIO](https://img.shields.io/badge/Spine-PostgreSQL%20%C2%B7%20Neo4j%20%C2%B7%20MinIO-008CC1.svg)](docker-compose.yml)
 [![Release: v0.1.0](https://img.shields.io/badge/Version-v0.1.0-10B981.svg)](pyproject.toml)
-<!-- [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25545815.svg)](https://doi.org/10.5281/zenodo.25545815)
 
 Release **`v0.1.0`** (implementing Architecture Milestones `I0–I8` and `V1.1–V1.3`, `ADR-001`–`ADR-021`, `IMP-GRA-02`, and `IMP-GRA-03`): a vendor- and runtime-agnostic orchestration engine and **federated engineering knowledge fabric team-node** built on **Google ADK**, **PostgreSQL**, **Neo4j**, and **MinIO**. It decouples canonical task state, hard-ceiling safety policies, Git/path sandboxing, and portable checkpoints from any single coding agent or LLM provider—while turning every delivery cycle into evidenced, URN-addressed, ontology-typed graph knowledge.
 
@@ -298,7 +298,10 @@ If you use or build upon ARA-SWE, please cite it using [CITATION.cff](CITATION.c
 ```text
 Gursoy, Onur (2026). ARA-SWE: Agent Runtime-Agnostic Software Engineering Control Plane (v0.1.0).
 https://github.com/MuhendisBey/ara-swe
+DOI: https://doi.org/10.5281/zenodo.25545815
 ```
+
+- **Version `v0.1.0` DOI:** [`10.5281/zenodo.25545816`](https://doi.org/10.5281/zenodo.25545816) ([Zenodo Record](https://zenodo.org/records/25545816))
 
 ---
 

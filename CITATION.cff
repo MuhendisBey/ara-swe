@@ -8,6 +8,7 @@ authors:
     alias: "MuhendisBey"
 repository-code: "https://github.com/MuhendisBey/ara-swe"
 url: "https://github.com/MuhendisBey/ara-swe"
+doi: "10.5281/zenodo.25545815"
 abstract: >-
   Deterministic, runtime-agnostic software engineering control plane built on
   Google ADK, PostgreSQL (transactional outbox), Neo4j (Ontology V1 GraphRAG),
